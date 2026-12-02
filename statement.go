@@ -34,10 +34,6 @@ type Statement struct {
 
 	stmt string
 
-	// ID is an optional caller-provided statement ID.
-	//
-	// When nil, ScopeDB generates the statement ID.
-	ID *uuid.UUID
 	// MaxElapsed limits server-side time from submission, including queueing,
 	// preparation, and execution. Polling does not reset it. Zero uses the
 	// server default of one hour; negative durations are invalid.
@@ -57,15 +53,15 @@ func (c *Client) Query(ctx context.Context, scopeql string) (*ResultSet, error) 
 	return c.Statement(scopeql).Execute(ctx)
 }
 
-// Submit submits the statement to ScopeDB for execution. A lost response does
-// not prove rejection; set ID before submission when reconciliation needs a
-// caller-known identifier.
+// Submit submits the statement for execution. ScopeDB assigns its ID on acceptance.
+// Failed submissions leave Error.StatementID nil. Only validated HTTP 429 admission
+// refusals are retryable. If the response is lost or the outcome is uncertain,
+// reconcile side effects before replaying a write.
 func (s *Statement) Submit(ctx context.Context) (*StatementHandle, error) {
 	if s.MaxElapsed < 0 {
 		return nil, newError(ErrorKindConfigInvalid, "statement elapsed time limit must not be negative", nil)
 	}
 	resp, err := s.c.submitStatement(ctx, &statementRequest{
-		StatementID:    s.ID,
 		Statement:      s.stmt,
 		TimeoutSeconds: s.MaxElapsed.Seconds(),
 	})

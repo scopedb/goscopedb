@@ -134,7 +134,6 @@ func TestRedirectErrorsPreserveHTTPDiagnostics(t *testing.T) {
 				_, err = client.Table("events").AppendNDJSON(t.Context(), []byte(`{}`))
 			case "submit":
 				statement := client.Statement("SELECT 42")
-				statement.ID = &id
 				_, err = statement.Submit(t.Context())
 			case "refresh":
 				_, err = client.StatementHandle(id).Refresh(t.Context())
@@ -154,7 +153,9 @@ func TestRedirectErrorsPreserveHTTPDiagnostics(t *testing.T) {
 			switch operation {
 			case "append":
 				require.Equal(t, AppendOutcomeAmbiguous, failure.AppendDetails.Status)
-			case "submit", "refresh", "cancel":
+			case "submit":
+				require.Nil(t, failure.StatementID)
+			case "refresh", "cancel":
 				require.Equal(t, id, *failure.StatementID)
 			case "catalog write":
 				require.Equal(t, CatalogMutationUnknown, failure.CatalogOutcome)

@@ -4,6 +4,15 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+* Remove `Statement.ID`. ScopeDB assigns statement IDs on submission, so failed `Statement.Submit` calls leave `Error.StatementID` nil; post-submission errors and `StatementHandle.ID` retain the server-assigned ID. Only validated HTTP 429 admission refusals remain retryable on submission; reconcile possible side effects before replaying other submission failures. See [Upgrade from 0.8 to 0.9](docs/migration-0.9.md#statement-identifiers-and-submission-recovery).
+* Change `CatalogColumnIndex.Analyzer` from `string` to `*CatalogSearchAnalyzer`. Leave `Analyzer` nil for the server's default tokenization patterns, or set `CatalogSearchAnalyzer.Patterns` for custom regular-expression rules. Typed reads normalize `null`, `{}`, and legacy `"log"` to `nil`, and omit `analyzer` on `Apply`. See [Catalog search index analyzers](docs/migration-0.9.md#catalog-search-index-analyzers).
+
+### Bug Fixes
+
+* Require HTTP 200 or 202 on Statement submission and HTTP 200 on Statement refresh and cancellation, routing unexpected 2xx statuses through response error handling.
+
 ## v0.8.0 (2026-11-02)
 
 ### Breaking Changes

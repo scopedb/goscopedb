@@ -99,8 +99,8 @@ type Error struct {
 	// Outcome distinguishes an unsent append from a potentially committed write.
 	// Existing error kinds, causes, and HTTP diagnostics remain available.
 	WriteDetails *WriteErrorDetails
-	// StatementID identifies the statement being submitted, inspected, or waited
-	// for, when known. It does not prove acceptance or continued result retention.
+	// StatementID identifies the statement on post-submission failures when known.
+	// It is nil when Submit fails before receiving a valid server snapshot.
 	StatementID *uuid.UUID
 	// StatementDetails contains the structured server failure for a failed
 	// statement, when available.

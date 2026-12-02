@@ -50,8 +50,8 @@ func TestStatementResumesWithoutResubmission(t *testing.T) {
 					body, err := decodeCompressedRequestBody(r)
 					require.NoError(t, err)
 					require.Equal(t, "json", r.URL.Query().Get("format"))
-					require.JSONEq(t, `{"statement_id":"`+id.String()+`","statement":"FROM staging INSERT INTO events","timeout_seconds":0.25}`, string(body))
-					return httpResponse(200, statementJSON(id, "running", "")), nil
+					require.JSONEq(t, `{"statement":"FROM staging INSERT INTO events","timeout_seconds":0.25}`, string(body))
+					return httpResponse(202, statementJSON(id, "running", "")), nil
 				}
 				require.Equal(t, "/v1/statements/"+id.String(), r.URL.Path)
 				require.Equal(t, "json", r.URL.Query().Get("format"))
@@ -65,13 +65,14 @@ func TestStatementResumesWithoutResubmission(t *testing.T) {
 				return httpResponse(200, statementJSON(id, "finished", finishedResult)), nil
 			})
 			statement := client.Statement("FROM staging INSERT INTO events")
-			statement.ID, statement.MaxElapsed = &id, 250*time.Millisecond
+			statement.MaxElapsed = 250 * time.Millisecond
 			var err error
 			if tc.execute {
 				_, err = statement.Execute(t.Context())
 			} else {
 				handle, submitErr := statement.Submit(t.Context())
 				require.NoError(t, submitErr)
+				require.Equal(t, id, handle.ID())
 				_, err = handle.Wait(t.Context())
 			}
 			failure := requireError(t, err)
@@ -108,10 +109,12 @@ func TestStatementFailurePreservesServerDiagnostics(t *testing.T) {
 		code     string
 		want     StatementErrorCode
 		deferred bool
+		details  string
 	}{
-		{"statement_timeout", StatementErrorCodeTimeout, false},
-		{"statement_timeout", StatementErrorCodeTimeout, true},
-		{"future_failure", StatementErrorCode("future_failure"), false},
+		{"statement_timeout", StatementErrorCodeTimeout, false, `{"timeout_seconds":0.25}`},
+		{"statement_timeout", StatementErrorCodeTimeout, true, `{"timeout_seconds":0.25}`},
+		{"bad_request", StatementErrorCodeBadRequest, false, `{"annotations":[{"start":7,"end":25,"message":"unknown function"}]}`},
+		{"future_failure", StatementErrorCode("future_failure"), false, `{"timeout_seconds":0.25}`},
 	} {
 		t.Run(fmt.Sprintf("%s/deferred=%t", tc.code, tc.deferred), func(t *testing.T) {
 			id := uuid.New()
@@ -125,7 +128,7 @@ func TestStatementFailurePreservesServerDiagnostics(t *testing.T) {
 				} else {
 					polls++
 				}
-				extra := fmt.Sprintf(`,"error":{"code":%q,"message":"statement failed","details":{"timeout_seconds":0.25}}`, tc.code)
+				extra := fmt.Sprintf(`,"error":{"code":%q,"message":"statement failed","details":%s}`, tc.code, tc.details)
 				return httpResponse(http.StatusOK, statementJSON(id, "failed", extra)), nil
 			})
 			_, err := client.Query(t.Context(), "SELECT 1")
@@ -134,7 +137,7 @@ func TestStatementFailurePreservesServerDiagnostics(t *testing.T) {
 			require.Equal(t, tc.code, failure.Code)
 			require.NotNil(t, failure.StatementDetails)
 			require.Equal(t, tc.want, failure.StatementDetails.Code)
-			require.JSONEq(t, `{"timeout_seconds":0.25}`, string(failure.Details))
+			require.JSONEq(t, tc.details, string(failure.Details))
 			require.Equal(t, failure.Details, failure.StatementDetails.Details)
 			require.Equal(t, id, *failure.StatementID)
 			require.False(t, failure.Retryable)
@@ -149,6 +152,7 @@ func TestStatementFailurePreservesServerDiagnostics(t *testing.T) {
 }
 
 func TestStatementSubmissionOutcome(t *testing.T) {
+	id := uuid.New()
 	lost := errors.New("acknowledgement lost")
 	for _, tc := range []struct {
 		name           string
@@ -156,21 +160,28 @@ func TestStatementSubmissionOutcome(t *testing.T) {
 		body           string
 		cause          error
 		cancelInFlight bool
-		knownID        bool
+		wantStatus     StatementStatus
 		code           string
 		retryable      bool
 	}{
-		{name: "lost acknowledgement", cause: lost, knownID: true, code: "statement_submission_outcome_unknown"},
+		{name: "lost acknowledgement", cause: lost, code: "statement_submission_outcome_unknown"},
 		{name: "in-flight context timeout", cancelInFlight: true, code: "statement_submission_outcome_unknown"},
 		{name: "gateway", status: 503, body: "unavailable", code: "statement_submission_outcome_unknown"},
 		{name: "invalid acknowledgement", status: 200, body: `{}`, code: "statement_submission_outcome_unknown"},
-		{name: "mismatched ID", status: 200, body: statementJSON(uuid.New(), "running", ""), knownID: true, code: "statement_submission_outcome_unknown"},
-		{name: "unfollowed redirect", status: 307, body: "", knownID: true, code: "statement_submission_outcome_unknown"},
+		{name: "accepted", status: 202, body: statementJSON(id, "pending", ""), wantStatus: StatementStatusPending},
+		{name: "finished", status: 200, body: statementJSON(id, "finished", finishedResult), wantStatus: StatementStatusFinished},
+		{name: "unexpected created", status: 201, body: statementJSON(id, "pending", ""), code: "statement_submission_outcome_unknown"},
+		{name: "unexpected no content", status: 204, code: "statement_submission_outcome_unknown"},
+		{name: "uncoded 429", status: 429, body: `{"message":"busy"}`, code: "statement_submission_outcome_unknown"},
+		{name: "empty-code 429", status: 429, body: `{"code":"","message":"busy"}`, code: "statement_submission_outcome_unknown"},
+		{name: "request timeout", status: 408, body: `{"code":"request_timeout","message":"timeout","retryable":true}`, code: "request_timeout"},
+		{name: "bad request", status: 400, body: `{"code":"bad_request","message":"invalid"}`, code: "bad_request"},
+		{name: "unfollowed redirect", status: 307, body: "", code: "statement_submission_outcome_unknown"},
 		{name: "coded server error", status: 503, body: `{"error":{"code":"service_unavailable","message":"busy","retryable":true}}`, code: "service_unavailable", retryable: false},
 		{name: "confirmed rejection", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected","retryable":true}}`, code: "too_many_requests", retryable: true},
 		{name: "outer retry refusal", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected","retryable":true},"retryable":false}`, code: "too_many_requests", retryable: false},
 		{name: "invalid 429 envelope", status: 429, body: `{"error":{"code":"bad_request","message":"rejected"}}`, code: "statement_submission_outcome_unknown", retryable: false},
-		{name: "malformed outer 429 envelope", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected"},"retryable":"false"}`, knownID: true, code: "statement_submission_outcome_unknown", retryable: false},
+		{name: "malformed outer 429 envelope", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected"},"retryable":"false"}`, code: "statement_submission_outcome_unknown", retryable: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
@@ -188,11 +199,14 @@ func TestStatementSubmissionOutcome(t *testing.T) {
 				return resp, nil
 			})
 			statement := client.Statement("FROM staging INSERT INTO events")
-			id := uuid.New()
-			if tc.knownID {
-				statement.ID = &id
+			handle, err := statement.Submit(ctx)
+			if tc.wantStatus != "" {
+				require.NoError(t, err)
+				require.Equal(t, id, handle.ID())
+				require.Equal(t, tc.wantStatus, handle.Snapshot().Status)
+				return
 			}
-			_, err := statement.Submit(ctx)
+			require.Nil(t, handle)
 			failure := requireError(t, err)
 			require.Equal(t, tc.code, failure.Code)
 			require.Equal(t, tc.retryable, failure.Retryable)
@@ -200,11 +214,7 @@ func TestStatementSubmissionOutcome(t *testing.T) {
 				require.Equal(t, tc.status, failure.HTTPStatus)
 				require.Equal(t, "submit-request", failure.RequestID)
 			}
-			if tc.knownID {
-				require.Equal(t, id, *failure.StatementID)
-			} else {
-				require.Nil(t, failure.StatementID)
-			}
+			require.Nil(t, failure.StatementID)
 			if tc.cause != nil {
 				require.ErrorIs(t, err, tc.cause)
 			}
@@ -361,7 +371,6 @@ func TestStatementMalformedRowsDoNotCacheTerminalState(t *testing.T) {
 			switch operation {
 			case "submit":
 				statement := client.Statement("SELECT 42")
-				statement.ID = &id
 				submitted, submitErr := statement.Submit(t.Context())
 				require.Nil(t, submitted)
 				err = submitErr
@@ -371,9 +380,11 @@ func TestStatementMalformedRowsDoNotCacheTerminalState(t *testing.T) {
 				_, err = handle.Cancel(t.Context())
 			}
 			failure := requireError(t, err)
-			require.Equal(t, id, *failure.StatementID)
 			if operation == "submit" {
+				require.Nil(t, failure.StatementID)
 				require.Equal(t, statementSubmissionOutcomeUnknownCode, failure.Code)
+			} else {
+				require.Equal(t, id, *failure.StatementID)
 			}
 			require.Nil(t, handle.Snapshot())
 			result, err := handle.Wait(t.Context())
@@ -384,5 +395,20 @@ func TestStatementMalformedRowsDoNotCacheTerminalState(t *testing.T) {
 			require.Equal(t, int64(42), row["n"])
 			require.Equal(t, 2, calls, "malformed rows must not prevent fetching a valid result")
 		})
+	}
+}
+
+func TestStatementHandleRejectsAcceptedStatus(t *testing.T) {
+	id := uuid.New()
+	client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+		return httpResponse(http.StatusAccepted, statementJSON(id, "running", "")), nil
+	})
+	handle := client.StatementHandle(id)
+	for _, operation := range []func(context.Context) (*StatementSnapshot, error){handle.Refresh, handle.Cancel} {
+		_, err := operation(t.Context())
+		failure := requireError(t, err)
+		require.Equal(t, http.StatusAccepted, failure.HTTPStatus)
+		require.Equal(t, id, *failure.StatementID)
+		require.Nil(t, handle.Snapshot())
 	}
 }

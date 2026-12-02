@@ -23,7 +23,6 @@ import (
 	"log"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/scopedb/goscopedb/examples/internal/exampleutil"
 )
 
@@ -53,7 +52,6 @@ func run(ctx context.Context) error {
 	}
 
 	statement := client.Statement("SELECT 2 AS value")
-	statement.ID = new(uuid.New()) // Optional: omit ID to let ScopeDB generate one.
 	statement.MaxElapsed = 30 * time.Second
 	handle, err := statement.Submit(ctx)
 	if err != nil {
