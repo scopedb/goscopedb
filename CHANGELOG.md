@@ -4,6 +4,8 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+## v0.9.0 (2026-12-05)
+
 ### Breaking Changes
 
 * Remove `Statement.ID`. ScopeDB assigns statement IDs on submission, so failed `Statement.Submit` calls leave `Error.StatementID` nil; post-submission errors and `StatementHandle.ID` retain the server-assigned ID. Only validated HTTP 429 admission refusals remain retryable on submission; reconcile possible side effects before replaying other submission failures. See [Upgrade from 0.8 to 0.9](docs/migration-0.9.md#statement-identifiers-and-submission-recovery).
