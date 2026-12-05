@@ -31,7 +31,7 @@ if scopeErr, ok := errors.AsType[*scopedb.Error](err); ok && scopeErr.StatementI
 }
 ```
 
-A lost, interrupted, or malformed submission acknowledgement, or an unstructured or invalid HTTP 408/429/5xx response, reports `statement_submission_outcome_unknown`; only a valid HTTP 429 admission refusal is marked retryable on submission. Set `Statement.ID` before submission when recovery requires a caller-known ID. That ID identifies the attempted execution; it does not prove acceptance or guarantee result retention.
+A lost, interrupted, or malformed submission acknowledgement, or an unstructured or invalid HTTP 408/429/5xx response, reports `statement_submission_outcome_unknown` and leaves `StatementID` nil; only a valid HTTP 429 admission refusal is marked retryable on submission. Reconcile possible effects before replaying a mutating statement unless `Retryable` is true. Post-submission failures retain the server-assigned `StatementID` so you can inspect or resume the execution.
 
 Handle polling returns errors without automatic retries and retains their temporary classification. A cached terminal observation takes precedence over an older in-flight response or failure.
 

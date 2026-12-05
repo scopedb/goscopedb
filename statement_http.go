@@ -32,9 +32,8 @@ const (
 )
 
 type statementRequest struct {
-	StatementID    *uuid.UUID `json:"statement_id,omitempty"`
-	Statement      string     `json:"statement"`
-	TimeoutSeconds float64    `json:"timeout_seconds,omitempty"`
+	Statement      string  `json:"statement"`
+	TimeoutSeconds float64 `json:"timeout_seconds,omitempty"`
 }
 
 type statementResponse struct {
@@ -105,22 +104,19 @@ func (c *Client) submitStatement(ctx context.Context, request *statementRequest)
 	}
 
 	if err := ctx.Err(); err != nil {
-		if request.StatementID != nil {
-			return nil, statementError(err, request.StatementID)
-		}
 		return nil, err
 	}
 	resp, err := c.postJSON(ctx, req, body)
 	if err != nil {
-		failure := statementError(newResponseError(resp, ErrorKindUnexpected, err.Error(), err), request.StatementID)
+		failure := statementError(newResponseError(resp, ErrorKindUnexpected, err.Error(), err), nil)
 		failure.Code = statementSubmissionOutcomeUnknownCode
 		failure.Retryable = false
 		return nil, c.redactError(failure)
 	}
 	defer closeResponseBody(resp.Body)
-	result, validError, err := readStatementResponse(resp, request.StatementID, "statement response ID does not match submitted ID")
+	result, validError, err := readStatementResponse(resp, nil, "", true)
 	if err != nil {
-		failure := statementError(err, request.StatementID)
+		failure := statementError(err, nil)
 		// Only a valid HTTP 429 response establishes admission refusal before
 		// registration. A malformed acknowledgement, redirect, 408/5xx response,
 		// or unstructured gateway error may follow registration.
@@ -156,7 +152,7 @@ func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementRe
 		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
 	}
 	defer closeResponseBody(resp.Body)
-	result, _, err := readStatementResponse(resp, &id, "statement response ID does not match handle")
+	result, _, err := readStatementResponse(resp, &id, "statement response ID does not match handle", false)
 	return result, err
 }
 
@@ -175,13 +171,14 @@ func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*s
 		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
 	}
 	defer closeResponseBody(resp.Body)
-	result, _, err := readStatementResponse(resp, &statementID, "statement response ID does not match handle")
+	result, _, err := readStatementResponse(resp, &statementID, "statement response ID does not match handle", false)
 	return result, err
 }
 
-func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchMessage string) (*statementResponse, bool, error) {
+func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
+	accepted := resp.StatusCode == http.StatusOK || (submit && resp.StatusCode == http.StatusAccepted)
 	maxBytes := 0
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !accepted {
 		maxBytes = maxDiagnosticBodyBytes
 	}
 	data, err := readResponseBody(resp.Body, maxBytes)
@@ -193,7 +190,7 @@ func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchM
 			err,
 		)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !accepted {
 		failure, payload := decodeResponseError(resp, data, ErrorKindUnexpected)
 		return nil, payload.valid, failure
 	}

@@ -193,3 +193,78 @@ func TestCatalogErrorCertaintyPreservesDiagnostics(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogSearchAnalyzerRoundTrip(t *testing.T) {
+	data, err := (&CatalogSearchAnalyzer{}).MarshalJSON()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"patterns":[]}`, string(data))
+
+	definition := func(field string) string {
+		return `{"name":"events","distinct":{},"columns":[{"name":"msg","data_type":"string","indexes":[{"type":"search"` + field + `}]}]}`
+	}
+	for _, tc := range []struct {
+		name  string
+		field string
+		want  *CatalogSearchAnalyzer
+	}{
+		{"omitted", "", nil},
+		{"null", `,"analyzer":null`, nil},
+		{"default", `,"analyzer":{}`, nil},
+		{"legacy", `,"analyzer":"log"`, nil},
+		{"disabled", `,"analyzer":{"patterns":[]}`, &CatalogSearchAnalyzer{Patterns: []string{}}},
+		{"custom", `,"analyzer":{"patterns":["[A-Za-z0-9_]+","req-[0-9]+"]}`, &CatalogSearchAnalyzer{Patterns: []string{"[A-Za-z0-9_]+", "req-[0-9]+"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				body := definition(tc.field)
+				if r.Method == http.MethodPut {
+					expected := body
+					if tc.want == nil {
+						expected = definition("")
+					}
+					data, err := io.ReadAll(r.Body)
+					require.NoError(t, err)
+					require.JSONEq(t, expected, string(data))
+					body = `{"before":null,"after":` + expected + `,"destructive":false}`
+				}
+				resp := httpResponse(200, body)
+				resp.Header.Set("ETag", `"1"`)
+				return resp, nil
+			})
+			resource := client.Table("events").Catalog()
+			snapshot, err := resource.Get(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tc.want, snapshot.Definition.Columns[0].Indexes[0].Analyzer)
+			result, err := resource.Apply(t.Context(), snapshot.Definition)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, result.After.Columns[0].Indexes[0].Analyzer)
+		})
+	}
+}
+
+func TestCatalogRejectsUnsupportedSearchIndexes(t *testing.T) {
+	for _, field := range []string{
+		`"future":1`, `"analyzer":"custom"`, `"analyzer":123`, `"analyzer":[]`, `"analyzer":true`,
+		`"analyzer":{"patterns":[],"future":1}`, `"analyzer":{"future":1}`, `"analyzer":{"patterns":null}`,
+		`"analyzer":{"patterns":["a",null]}`, `"analyzer":{"patterns":[1]}`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+				resp := httpResponse(200, `{"columns":[{"indexes":[{"type":"search",`+field+`}]}]}`)
+				resp.Header.Set("ETag", `"1"`)
+				return resp, nil
+			})
+			_, err := client.Table("events").Catalog().Get(t.Context())
+			require.ErrorContains(t, err, "use Raw")
+		})
+	}
+}
+
+func TestCatalogSearchAnalyzerRequiresPatterns(t *testing.T) {
+	var analyzer CatalogSearchAnalyzer
+	for _, data := range []string{`{}`, `null`, `"log"`, `[]`, `{"patterns":null}`} {
+		require.Error(t, analyzer.UnmarshalJSON([]byte(data)), data)
+	}
+	require.NoError(t, analyzer.UnmarshalJSON([]byte(`{"patterns":["custom"]}`)))
+	require.Equal(t, []string{"custom"}, analyzer.Patterns)
+}

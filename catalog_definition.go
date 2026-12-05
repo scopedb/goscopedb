@@ -16,7 +16,11 @@
 
 package scopedb
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
 
 // CatalogDocument defines the complete user catalog of a tenant.
 type CatalogDocument struct {
@@ -61,10 +65,98 @@ type CatalogColumn struct {
 }
 
 // CatalogColumnIndex defines an additional column index.
-// Only Type "search" is supported. Analyzer defaults to "log".
+// Only Type "search" is supported. A nil Analyzer uses the server default patterns.
 type CatalogColumnIndex struct {
-	Type     string `json:"type"`
-	Analyzer string `json:"analyzer,omitempty"`
+	Type     string                 `json:"type"`
+	Analyzer *CatalogSearchAnalyzer `json:"analyzer,omitempty"`
+}
+
+// UnmarshalJSON decodes a column index and accepts the "log" analyzer shorthand.
+func (index *CatalogColumnIndex) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Type     string           `json:"type"`
+		Analyzer *json.RawMessage `json:"analyzer"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	var analyzer *CatalogSearchAnalyzer
+	if wire.Analyzer != nil {
+		raw := bytes.TrimSpace(*wire.Analyzer)
+		if len(raw) > 0 && raw[0] == '"' {
+			var name string
+			if err := json.Unmarshal(raw, &name); err != nil {
+				return err
+			}
+			if name != "log" {
+				return fmt.Errorf("unknown search analyzer %q", name)
+			}
+		} else {
+			var err error
+			analyzer, err = decodeSearchAnalyzer(raw, true)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	*index = CatalogColumnIndex{Type: wire.Type, Analyzer: analyzer}
+	return nil
+}
+
+// CatalogSearchAnalyzer defines token extraction patterns. Leave CatalogColumnIndex.Analyzer
+// nil for server defaults. An explicit empty Patterns slice disables token extraction.
+type CatalogSearchAnalyzer struct {
+	Patterns []string `json:"patterns"`
+}
+
+// MarshalJSON encodes nil patterns as an empty array.
+func (a CatalogSearchAnalyzer) MarshalJSON() ([]byte, error) {
+	type wire CatalogSearchAnalyzer
+	if a.Patterns == nil {
+		a.Patterns = []string{}
+	}
+	return json.Marshal(wire(a))
+}
+
+// UnmarshalJSON decodes a search analyzer and requires an array of string patterns.
+func (a *CatalogSearchAnalyzer) UnmarshalJSON(data []byte) error {
+	analyzer, err := decodeSearchAnalyzer(data, false)
+	if err != nil {
+		return err
+	}
+	*a = *analyzer
+	return nil
+}
+
+func decodeSearchAnalyzer(data []byte, allowEmpty bool) (*CatalogSearchAnalyzer, error) {
+	var wire struct {
+		Patterns json.RawMessage `json:"patterns"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return nil, err
+	}
+	if wire.Patterns == nil && allowEmpty {
+		return nil, nil
+	}
+	var patterns []*string
+	if wire.Patterns == nil || bytes.Equal(bytes.TrimSpace(wire.Patterns), []byte("null")) {
+		return nil, fmt.Errorf("search analyzer requires a patterns array")
+	}
+	if err := json.Unmarshal(wire.Patterns, &patterns); err != nil {
+		return nil, err
+	}
+	analyzer := &CatalogSearchAnalyzer{Patterns: make([]string, len(patterns))}
+	for i, pattern := range patterns {
+		if pattern == nil {
+			return nil, fmt.Errorf("search analyzer patterns[%d] is null", i)
+		}
+		analyzer.Patterns[i] = *pattern
+	}
+	return analyzer, nil
 }
 
 // CatalogDistinct defines a table's distinct keys and ordering expressions.

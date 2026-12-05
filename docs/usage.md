@@ -53,13 +53,12 @@ fmt.Println(result.TotalRows)
 
 Handle methods are safe to call concurrently. Once a terminal response is cached, no further request is needed, and an older in-flight response cannot replace it. Each snapshot belongs to the caller; modifying it does not change the handle. Store `handle.ID()` and use `client.StatementHandle(id)` to resume in another process while the server retains the statement. There is no result cursor or response body to close.
 
-A context deadline stops local requests or waiting; it does not cancel the server statement. Call `Cancel` with a fresh, bounded context when server cancellation is required. If submission loses its response, execution may still have started. Set `Statement.ID` before submission when the application needs a known ID for reconciliation.
+A context deadline stops local requests or waiting; it does not cancel the server statement. Call `Cancel` with a fresh, bounded context when server cancellation is required. If submission loses its response, execution may still have started; reconcile possible effects before replaying a mutating statement unless `Error.Retryable` is true.
 
-`Statement.ID` chooses the statement ID; otherwise ScopeDB generates one. `StatementHandle.ID()` returns the handle's statement ID, which is confirmed by ScopeDB when the handle comes from `Submit`. `MaxElapsed` is a `time.Duration` that limits server-side time from submission, including queueing, preparation, and execution. Polling does not reset it. Zero uses the server default of one hour; negative durations are invalid. A context deadline limits local waiting independently:
+ScopeDB assigns the statement ID when accepting a submission. `StatementHandle.ID()` returns the server-assigned statement ID. `MaxElapsed` is a `time.Duration` that limits server-side time from submission, including queueing, preparation, and execution. Polling does not reset it. Zero uses the server default of one hour; negative durations are invalid. A context deadline limits local waiting independently:
 
 ```go
 statement := client.Statement("FROM events")
-statement.ID = new(uuid.New()) // Optional; uses github.com/google/uuid.
 statement.MaxElapsed = 30 * time.Second
 handle, err := statement.Submit(ctx)
 if err != nil {
