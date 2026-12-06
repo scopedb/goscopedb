@@ -21,8 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // ErrResponseTooLarge means an HTTP error body or Append acknowledgement
@@ -101,7 +99,7 @@ type Error struct {
 	WriteDetails *WriteErrorDetails
 	// StatementID identifies the statement on post-submission failures when known.
 	// It is nil when Submit fails before receiving a valid server snapshot.
-	StatementID *uuid.UUID
+	StatementID *string
 	// StatementDetails contains the structured server failure for a failed
 	// statement, when available.
 	StatementDetails *StatementErrorDetails
