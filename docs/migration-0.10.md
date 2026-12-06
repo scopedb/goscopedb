@@ -13,7 +13,7 @@ Statement identifiers are opaque strings rather than UUIDs. The server still ass
 | `StatementSnapshot.ID` is a `uuid.UUID`    | `string`                            |
 | `Error.StatementID` is a `*uuid.UUID`      | `*string`                           |
 
-Store and pass the identifier back unchanged. Submission, refresh, cancellation, and resume already take the value the server returned, so responses are the only source of this string:
+Store and pass the identifier back unchanged. Submission returns it, and refresh, cancellation, and resume take it back unchanged, so responses are the only source of this string:
 
 ```go
 handle, err := client.Statement("SELECT 1 AS ready").Submit(ctx)
@@ -22,7 +22,11 @@ if err != nil {
 }
 id := handle.ID()
 // Later, in another process:
-handle, err = client.StatementHandle(id).Wait(ctx) // Handle is created without a request.
+result, err := client.StatementHandle(id).Wait(ctx) // Handle is created without a request.
+if err != nil {
+	return err
+}
+fmt.Println(result.TotalRows)
 ```
 
 Recovering from a failed query keeps working with the new type, because `Error.StatementID` remains a pointer so that a failed submission stays distinguishable from a known identifier:
