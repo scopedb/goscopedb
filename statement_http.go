@@ -22,8 +22,6 @@ import (
 	"fmt"
 	"net/http"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -37,7 +35,7 @@ type statementRequest struct {
 }
 
 type statementResponse struct {
-	ID       uuid.UUID         `json:"statement_id"`
+	ID       string            `json:"statement_id"`
 	Progress StatementProgress `json:"progress"`
 	Status   StatementStatus   `json:"status"`
 	Created  time.Time         `json:"created_at"`
@@ -133,8 +131,8 @@ func (c *Client) submitStatement(ctx context.Context, request *statementRequest)
 	return result, nil
 }
 
-func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementResponse, error) {
-	req, err := c.resourceURL("statements", id.String())
+func (c *Client) fetchStatement(ctx context.Context, id string) (*statementResponse, error) {
+	req, err := c.resourceURL("statements", id)
 	if err != nil {
 		return nil, err
 	}
@@ -156,8 +154,8 @@ func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementRe
 	return result, err
 }
 
-func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*statementResponse, error) {
-	req, err := c.resourceURL("statements", statementID.String(), "cancel")
+func (c *Client) cancelStatement(ctx context.Context, statementID string) (*statementResponse, error) {
+	req, err := c.resourceURL("statements", statementID, "cancel")
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +173,7 @@ func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*s
 	return result, err
 }
 
-func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
+func readStatementResponse(resp *http.Response, expectedID *string, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
 	accepted := resp.StatusCode == http.StatusOK || (submit && resp.StatusCode == http.StatusAccepted)
 	maxBytes := 0
 	if !accepted {
@@ -212,7 +210,7 @@ func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchM
 			nil,
 		)
 	}
-	if stmtResp.ID != uuid.Nil && expectedID != nil && stmtResp.ID != *expectedID {
+	if stmtResp.ID != "" && expectedID != nil && stmtResp.ID != *expectedID {
 		return nil, false, newResponseError(
 			resp,
 			ErrorKindUnexpected,
@@ -232,7 +230,7 @@ func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchM
 }
 
 func validateStatementResponse(resp *statementResponse) error {
-	if resp.ID == uuid.Nil {
+	if resp.ID == "" {
 		return fmt.Errorf("statement_id is missing")
 	}
 	if resp.Created.IsZero() {

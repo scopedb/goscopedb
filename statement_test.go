@@ -32,8 +32,8 @@ import (
 
 const finishedResult = `,"result_set":{"format":"json","metadata":{"fields":[{"name":"n","data_type":"int"}],"num_rows":1},"rows":[["42"]]}`
 
-func statementJSON(id uuid.UUID, status, extra string) string {
-	return fmt.Sprintf(`{"statement_id":%q,"created_at":"2026-10-27T00:00:00Z","status":%q%s}`, id.String(), status, extra)
+func statementJSON(id string, status, extra string) string {
+	return fmt.Sprintf(`{"statement_id":%q,"created_at":"2026-10-27T00:00:00Z","status":%q%s}`, id, status, extra)
 }
 
 func TestStatementResumesWithoutResubmission(t *testing.T) {
@@ -42,7 +42,7 @@ func TestStatementResumesWithoutResubmission(t *testing.T) {
 		execute bool
 	}{{"execute", true}, {"wait", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			id := uuid.New()
+			id := uuid.NewString()
 			submissions, polls := 0, 0
 			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodPost {
@@ -53,7 +53,7 @@ func TestStatementResumesWithoutResubmission(t *testing.T) {
 					require.JSONEq(t, `{"statement":"FROM staging INSERT INTO events","timeout_seconds":0.25}`, string(body))
 					return httpResponse(202, statementJSON(id, "running", "")), nil
 				}
-				require.Equal(t, "/v1/statements/"+id.String(), r.URL.Path)
+				require.Equal(t, "/v1/statements/"+id, r.URL.Path)
 				require.Equal(t, "json", r.URL.Query().Get("format"))
 				polls++
 				if polls == 1 {
@@ -117,7 +117,7 @@ func TestStatementFailurePreservesServerDiagnostics(t *testing.T) {
 		{"future_failure", StatementErrorCode("future_failure"), false, `{"timeout_seconds":0.25}`},
 	} {
 		t.Run(fmt.Sprintf("%s/deferred=%t", tc.code, tc.deferred), func(t *testing.T) {
-			id := uuid.New()
+			id := uuid.NewString()
 			submissions, polls := 0, 0
 			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodPost {
@@ -152,7 +152,7 @@ func TestStatementFailurePreservesServerDiagnostics(t *testing.T) {
 }
 
 func TestStatementSubmissionOutcome(t *testing.T) {
-	id := uuid.New()
+	id := uuid.NewString()
 	lost := errors.New("acknowledgement lost")
 	for _, tc := range []struct {
 		name           string
@@ -228,7 +228,7 @@ func TestStatementSubmissionOutcome(t *testing.T) {
 func TestStatementLocalCancellationPreservesRecoveryID(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	id := uuid.New()
+	id := uuid.NewString()
 	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodPost {
 			return httpResponse(200, statementJSON(id, "running", "")), nil
@@ -254,7 +254,7 @@ func TestStatementTerminalWinsOverInFlightRequest(t *testing.T) {
 	} {
 		t.Run(tc.operation+"/"+tc.late, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				id := uuid.New()
+				id := uuid.NewString()
 				started, release := make(chan struct{}), make(chan struct{})
 				calls := 0
 				client := newTestClient(t, func(*http.Request) (*http.Response, error) {
@@ -268,7 +268,7 @@ func TestStatementTerminalWinsOverInFlightRequest(t *testing.T) {
 						case "transport error":
 							return nil, errors.New("connection lost")
 						case "mismatched ID":
-							return httpResponse(200, statementJSON(uuid.New(), "running", "")), nil
+							return httpResponse(200, statementJSON(uuid.NewString(), "running", "")), nil
 						default:
 							return httpResponse(200, statementJSON(id, "running", "")), nil
 						}
@@ -330,9 +330,9 @@ func TestStatementTerminalWinsOverInFlightRequest(t *testing.T) {
 }
 
 func TestStatementRejectsIncompleteOrMismatchedResponses(t *testing.T) {
-	id := uuid.New()
+	id := uuid.NewString()
 	for _, body := range []string{
-		statementJSON(uuid.New(), "running", ""),
+		statementJSON(uuid.NewString(), "running", ""),
 		statementJSON(id, "failed", ""),
 		statementJSON(id, "finished", ""),
 		statementJSON(id, "finished", `,"result_set":{"format":"json","metadata":{"fields":[]},"rows":[]}`),
@@ -356,7 +356,7 @@ func TestStatementRejectsIncompleteOrMismatchedResponses(t *testing.T) {
 func TestStatementMalformedRowsDoNotCacheTerminalState(t *testing.T) {
 	for _, operation := range []string{"submit", "refresh", "cancel"} {
 		t.Run(operation, func(t *testing.T) {
-			id := uuid.New()
+			id := uuid.NewString()
 			calls := 0
 			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
 				calls++
@@ -398,8 +398,21 @@ func TestStatementMalformedRowsDoNotCacheTerminalState(t *testing.T) {
 	}
 }
 
+func TestStatementHandleAcceptsOpaqueStatementID(t *testing.T) {
+	id := uuid.NewString() + "." + strings.Repeat("a", 64)
+	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/v1/statements/"+id, r.URL.Path)
+		return httpResponse(http.StatusOK, statementJSON(id, "finished", finishedResult)), nil
+	})
+	handle := client.StatementHandle(id)
+	snapshot, err := handle.Refresh(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, id, handle.ID())
+	require.Equal(t, id, snapshot.ID)
+}
+
 func TestStatementHandleRejectsAcceptedStatus(t *testing.T) {
-	id := uuid.New()
+	id := uuid.NewString()
 	client := newTestClient(t, func(*http.Request) (*http.Response, error) {
 		return httpResponse(http.StatusAccepted, statementJSON(id, "running", "")), nil
 	})

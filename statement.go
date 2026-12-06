@@ -24,8 +24,6 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // Statement configures a ScopeQL statement before submission.
@@ -97,14 +95,14 @@ func (s *Statement) Execute(ctx context.Context) (*ResultSet, error) {
 type StatementHandle struct {
 	c    *Client
 	resp atomic.Pointer[statementResponse]
-	id   uuid.UUID
+	id   string
 }
 
 // StatementSnapshot is one observation of a statement. Error is present for a
 // failed statement; ResultSet is present for a finished statement. Snapshots
 // belong to the caller: modifying one does not change the handle's cache.
 type StatementSnapshot struct {
-	ID        uuid.UUID
+	ID        string
 	CreatedAt time.Time
 	Status    StatementStatus
 	Progress  StatementProgress
@@ -116,16 +114,18 @@ type StatementSnapshot struct {
 // from context.Canceled, which only describes a local request or wait.
 var ErrStatementCancelled = errors.New("statement was cancelled")
 
-// StatementHandle creates a new StatementHandle with the given ID.
-func (c *Client) StatementHandle(id uuid.UUID) *StatementHandle {
+// StatementHandle creates a handle for an existing statement ID without
+// making a request. The ID is opaque: store it verbatim and pass it back
+// unchanged, because restricted API keys receive IDs with an ownership tag.
+func (c *Client) StatementHandle(id string) *StatementHandle {
 	return &StatementHandle{
 		c:  c,
 		id: id,
 	}
 }
 
-// ID returns the statement ID represented by this handle.
-func (h *StatementHandle) ID() uuid.UUID {
+// ID returns the server-assigned statement ID represented by this handle.
+func (h *StatementHandle) ID() string {
 	return h.id
 }
 
@@ -349,7 +349,7 @@ type StatementProgress struct {
 }
 
 // statementError adds recovery context without mutating a transport-owned error.
-func statementError(err error, id *uuid.UUID) *Error {
+func statementError(err error, id *string) *Error {
 	failure := newError(ErrorKindUnexpected, err.Error(), err)
 	if original, ok := errors.AsType[*Error](err); ok {
 		*failure = *original

@@ -96,7 +96,7 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 }
 
 func TestResponseLimitPreservesCompleteDiagnosticsAndLargeResults(t *testing.T) {
-	id := uuid.New()
+	id := uuid.NewString()
 	value := strings.Repeat("x", maxDiagnosticBodyBytes+1)
 	prefix := `{"code":"schema_mismatch","message":"invalid column","details":{"status":"rejected","row_errors":[]}}`
 	for _, operation := range []string{"error at limit", "query result", "catalog definition"} {
@@ -109,7 +109,7 @@ func TestResponseLimitPreservesCompleteDiagnosticsAndLargeResults(t *testing.T) 
 					status = http.StatusUnprocessableEntity
 					data = prefix + strings.Repeat(" ", maxDiagnosticBodyBytes-len(prefix))
 				case "query result":
-					data = `{"statement_id":"` + id.String() + `","created_at":"2026-10-27T00:00:00Z","status":"finished","result_set":{"format":"json","metadata":{"fields":[{"name":"text","data_type":"string"}],"num_rows":1},"rows":[["` + value + `"]]}}`
+					data = `{"statement_id":"` + id + `","created_at":"2026-10-27T00:00:00Z","status":"finished","result_set":{"format":"json","metadata":{"fields":[{"name":"text","data_type":"string"}],"num_rows":1},"rows":[["` + value + `"]]}}`
 				case "catalog definition":
 					data = `{"name":"events","comment":"` + value + `"}`
 				}
