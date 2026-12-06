@@ -51,8 +51,8 @@ func TestClientWireRequests(t *testing.T) {
 				if strings.HasSuffix(r.URL.Path, "/statements") {
 					assert.Equal(t, "/proxy/v1/statements", r.URL.Path)
 					assert.Equal(t, strconv.Itoa(len(body)), r.Header.Get("X-ScopeDB-Uncompressed-Content-Length"))
-					assert.Equal(t, "json", r.URL.Query().Get("format"))
-					assert.JSONEq(t, `{"statement":"SELECT 42"}`, string(body))
+					assert.Equal(t, "", r.URL.RawQuery)
+					assert.JSONEq(t, `{"statement":"SELECT 42","format":"json"}`, string(body))
 					_, _ = w.Write([]byte(statementJSON(id, "finished", finishedResult)))
 				} else {
 					assert.Equal(t, "/proxy/v1/catalog/databases/db%2Farchive/schemas/public/tables/events%3F%23%2Fraw/ingest", r.URL.EscapedPath())

@@ -49,12 +49,12 @@ func TestStatementResumesWithoutResubmission(t *testing.T) {
 					submissions++
 					body, err := decodeCompressedRequestBody(r)
 					require.NoError(t, err)
-					require.Equal(t, "json", r.URL.Query().Get("format"))
-					require.JSONEq(t, `{"statement":"FROM staging INSERT INTO events","timeout_seconds":0.25}`, string(body))
+					require.Equal(t, "", r.URL.RawQuery)
+					require.JSONEq(t, `{"statement":"FROM staging INSERT INTO events","format":"json","timeout_seconds":0.25}`, string(body))
 					return httpResponse(202, statementJSON(id, "running", "")), nil
 				}
 				require.Equal(t, "/v1/statements/"+id.String(), r.URL.Path)
-				require.Equal(t, "json", r.URL.Query().Get("format"))
+				require.Equal(t, "", r.URL.RawQuery)
 				polls++
 				if polls == 1 {
 					resp := httpResponse(503, `{"code":"unavailable","message":"poll failed","retryable":true,"details":{"phase":"poll"}}`)

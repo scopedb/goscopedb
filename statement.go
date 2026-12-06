@@ -63,6 +63,7 @@ func (s *Statement) Submit(ctx context.Context) (*StatementHandle, error) {
 	}
 	resp, err := s.c.submitStatement(ctx, &statementRequest{
 		Statement:      s.stmt,
+		Format:         statementResultFormat,
 		TimeoutSeconds: s.MaxElapsed.Seconds(),
 	})
 	if err != nil {

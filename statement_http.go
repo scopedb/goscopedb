@@ -33,6 +33,7 @@ const (
 
 type statementRequest struct {
 	Statement      string  `json:"statement"`
+	Format         string  `json:"format,omitempty"`
 	TimeoutSeconds float64 `json:"timeout_seconds,omitempty"`
 }
 
@@ -94,10 +95,6 @@ func (c *Client) submitStatement(ctx context.Context, request *statementRequest)
 		return nil, err
 	}
 
-	q := req.Query()
-	q.Set("format", statementResultFormat)
-	req.RawQuery = q.Encode()
-
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -139,10 +136,6 @@ func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementRe
 		return nil, err
 	}
 
-	q := req.Query()
-	q.Set("format", statementResultFormat)
-	req.RawQuery = q.Encode()
-
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, req.String(), nil)
 	if err != nil {
 		return nil, err
@@ -161,10 +154,6 @@ func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*s
 	if err != nil {
 		return nil, err
 	}
-
-	q := req.Query()
-	q.Set("format", statementResultFormat)
-	req.RawQuery = q.Encode()
 
 	resp, err := c.postJSON(ctx, req, []byte{})
 	if err != nil {
