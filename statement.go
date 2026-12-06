@@ -57,7 +57,8 @@ func (c *Client) Query(ctx context.Context, scopeql string) (*ResultSet, error) 
 // Submit submits the statement for execution. ScopeDB assigns its ID on acceptance.
 // Failed submissions leave Error.StatementID nil. Only validated HTTP 429 admission
 // refusals are retryable. If the response is lost or the outcome is uncertain,
-// reconcile side effects before replaying a write.
+// reconcile side effects before replaying a write. If the server returns a chunked
+// result manifest, Snapshot is nil until Refresh or Wait fetches the chunks.
 func (s *Statement) Submit(ctx context.Context) (*StatementHandle, error) {
 	if s.MaxElapsed < 0 {
 		return nil, newError(ErrorKindConfigInvalid, "statement elapsed time limit must not be negative", nil)
@@ -72,7 +73,11 @@ func (s *Statement) Submit(ctx context.Context) (*StatementHandle, error) {
 	}
 
 	handle := s.c.StatementHandle(resp.ID)
-	handle.resp.Store(resp)
+	if resp.isChunked() {
+		handle.pendingChunked.Store(resp)
+	} else {
+		handle.resp.Store(resp)
+	}
 	return handle, nil
 }
 
@@ -99,10 +104,11 @@ func (s *Statement) Execute(ctx context.Context) (*ResultSet, error) {
 type StatementHandle struct {
 	c *Client
 	// mu orders snapshot updates with publication of a slim cancel result.
-	mu         sync.Mutex
-	resp       atomic.Pointer[statementResponse]
-	cancelResp atomic.Pointer[StatementCancelResult]
-	id         uuid.UUID
+	mu             sync.Mutex
+	resp           atomic.Pointer[statementResponse]
+	pendingChunked atomic.Pointer[statementResponse]
+	cancelResp     atomic.Pointer[StatementCancelResult]
+	id             uuid.UUID
 }
 
 // StatementSnapshot is one observation of a statement. Error is present for a
@@ -142,6 +148,7 @@ func (h *StatementHandle) ID() uuid.UUID {
 
 // Snapshot returns the latest local observation without making a request.
 // It is nil until Submit, Refresh, or a full-response Cancel receives a complete observation.
+// After Submit receives a chunked result manifest, Snapshot is nil until Refresh or Wait fetches the chunks.
 func (h *StatementHandle) Snapshot() *StatementSnapshot {
 	return h.resp.Load().snapshot()
 }
@@ -167,8 +174,12 @@ func (r *statementResponse) snapshot() *StatementSnapshot {
 // terminal observation, it also takes precedence over this request's failure.
 // Other request failures leave the cache intact and retain their retry classification.
 func (h *StatementHandle) Refresh(ctx context.Context) (*StatementSnapshot, error) {
+	chunked := h.pendingChunked.Load()
 	if cached := h.resp.Load(); cached != nil && cached.Status.Terminated() {
 		return cached.snapshot(), nil
+	}
+	if chunked != nil {
+		return h.observe(h.c.hydrateChunkedResponse(ctx, h.id, chunked))
 	}
 
 	resp, err := h.c.fetchStatement(ctx, h.id)
@@ -200,6 +211,9 @@ func (h *StatementHandle) observe(resp *statementResponse, err error) (*Statemen
 		return previous.snapshot(), nil
 	}
 	h.resp.Store(resp)
+	if resp.Status.Terminated() {
+		h.pendingChunked.Store(nil)
+	}
 	return resp.snapshot(), nil
 }
 
@@ -292,6 +306,14 @@ func (h *StatementHandle) Cancel(ctx context.Context) (*StatementCancelResult, e
 		}
 		return nil, h.c.redactError(statementError(err, &h.id))
 	}
+	if full.isChunked() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if cached := h.resp.Load(); cached == nil || !cached.Status.Terminated() {
+			h.pendingChunked.Store(full)
+		}
+		return h.cachedCancelResult(), nil
+	}
 	if full != nil {
 		snapshot, _ := h.observe(full, nil)
 		return &StatementCancelResult{ID: snapshot.ID, Status: snapshot.Status}, nil
@@ -303,8 +325,12 @@ func (h *StatementHandle) Cancel(ctx context.Context) (*StatementCancelResult, e
 }
 
 func (h *StatementHandle) cachedCancelResult() *StatementCancelResult {
+	pending := h.pendingChunked.Load()
 	if cached := h.resp.Load(); cached != nil && cached.Status.Terminated() {
 		return &StatementCancelResult{ID: cached.ID, Status: cached.Status}
+	}
+	if pending != nil {
+		return &StatementCancelResult{ID: pending.ID, Status: pending.Status}
 	}
 	if cached := h.cancelResp.Load(); cached != nil {
 		return new(*cached)

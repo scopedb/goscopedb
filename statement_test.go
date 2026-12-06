@@ -36,6 +36,179 @@ func statementJSON(id uuid.UUID, status, extra string) string {
 	return fmt.Sprintf(`{"statement_id":%q,"created_at":"2026-10-27T00:00:00Z","status":%q%s}`, id.String(), status, extra)
 }
 
+func chunkedResult(numRows uint64, chunks string) string {
+	return fmt.Sprintf(`,"result_set":{"format":"json","delivery":"chunked","metadata":{"fields":[{"name":"n","data_type":"int"}],"num_rows":%d},"chunks":%s}`, numRows, chunks)
+}
+
+func TestStatementInlineDelivery(t *testing.T) {
+	for _, tc := range []struct{ version, result string }{
+		{"v0.7.0", finishedResult},
+		{"v0.8.0", strings.Replace(finishedResult, `"rows":`, `"delivery":"inline","rows":`, 1)},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			id := uuid.New()
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, http.MethodPost, r.Method)
+				return httpResponse(200, statementJSON(id, "finished", tc.result)), nil
+			})
+			handle, err := client.Statement("SELECT 42").Submit(t.Context())
+			require.NoError(t, err)
+			values, err := handle.Snapshot().ResultSet.ToValues()
+			require.NoError(t, err)
+			require.Equal(t, [][]Value{{int64(42)}}, values)
+		})
+	}
+}
+
+func TestStatementChunkedDelivery(t *testing.T) {
+	const chunks = `[{"num_rows":2,"uncompressed_bytes":32},{"num_rows":1,"uncompressed_bytes":16}]`
+	for _, source := range []string{"submit", "refresh", "cancel"} {
+		t.Run(source, func(t *testing.T) {
+			id := uuid.New()
+			path := "/v1/statements/" + id.String()
+			manifest := statementJSON(id, "finished", chunkedResult(3, chunks))
+			var calls []string
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				call := r.Method + " " + r.URL.Path
+				calls = append(calls, call)
+				switch call {
+				case "POST /v1/statements", "GET " + path, "POST " + path + "/cancel":
+					return httpResponse(200, manifest), nil
+				case "GET " + path + "/chunks/0":
+					return httpResponse(200, `{"rows":[["17"],[null]]}`), nil
+				case "GET " + path + "/chunks/1":
+					return httpResponse(200, `{"rows":[["42"]]}`), nil
+				default:
+					t.Fatalf("unexpected request %s", call)
+					return nil, nil
+				}
+			})
+			handle := client.StatementHandle(id)
+			firstCall := "GET " + path
+			switch source {
+			case "submit":
+				var err error
+				handle, err = client.Statement("SELECT n").Submit(t.Context())
+				require.NoError(t, err)
+				firstCall = "POST /v1/statements"
+			case "cancel":
+				_, err := handle.Cancel(t.Context())
+				require.NoError(t, err)
+				firstCall = "POST " + path + "/cancel"
+			}
+			if source != "refresh" {
+				require.Nil(t, handle.Snapshot())
+				cancel, err := handle.Cancel(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, &StatementCancelResult{ID: id, Status: StatementStatusFinished}, cancel)
+				require.Equal(t, []string{firstCall}, calls)
+			}
+			result, err := handle.Wait(t.Context())
+			require.NoError(t, err)
+			values, err := result.ToValues()
+			require.NoError(t, err)
+			require.Equal(t, [][]Value{{int64(17)}, {nil}, {int64(42)}}, values)
+			require.Equal(t, result, handle.Snapshot().ResultSet)
+			require.Equal(t, []string{firstCall, "GET " + path + "/chunks/0", "GET " + path + "/chunks/1"}, calls)
+		})
+	}
+}
+
+func TestStatementChunkedEmpty(t *testing.T) {
+	id := uuid.New()
+	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/v1/statements/"+id.String(), r.URL.Path)
+		return httpResponse(200, statementJSON(id, "finished", chunkedResult(0, "[]"))), nil
+	})
+	snapshot, err := client.StatementHandle(id).Refresh(t.Context())
+	require.NoError(t, err)
+	result := snapshot.ResultSet
+	raw, err := result.RawRows()
+	require.NoError(t, err)
+	require.Equal(t, [][]*string{}, raw)
+	values, err := result.ToValues()
+	require.NoError(t, err)
+	require.Equal(t, [][]Value{}, values)
+	objects, err := result.ToObjects()
+	require.NoError(t, err)
+	require.Equal(t, []map[string]Value{}, objects)
+	first, found, err := result.First()
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Nil(t, first)
+}
+
+func TestStatementChunkFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"count", 200, `{"rows":[]}`},
+		{"width", 200, `{"rows":[["1","2"]]}`},
+		{"rate limited", 429, `{"code":"busy","message":"try again","retryable":true}`},
+		{"unavailable", 503, `{"code":"unavailable","message":"try again","retryable":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uuid.New()
+			chunkCalls := 0
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					result := chunkedResult(1, `[{"num_rows":1,"uncompressed_bytes":12}]`)
+					return httpResponse(200, statementJSON(id, "finished", result)), nil
+				}
+				require.Equal(t, "/v1/statements/"+id.String()+"/chunks/0", r.URL.Path)
+				chunkCalls++
+				if chunkCalls == 2 {
+					return httpResponse(200, `{"rows":[["42"]]}`), nil
+				}
+				return httpResponse(tc.status, tc.body), nil
+			})
+			statement := client.Statement("SELECT 42")
+			handle, err := statement.Submit(t.Context())
+			require.NoError(t, err)
+			_, err = handle.Wait(t.Context())
+			failure := requireError(t, err)
+			require.Equal(t, id, *failure.StatementID)
+			require.Equal(t, tc.status != 200, failure.Retryable)
+			require.Nil(t, handle.Snapshot())
+			result, err := handle.Wait(t.Context())
+			require.NoError(t, err)
+			values, err := result.ToValues()
+			require.NoError(t, err)
+			require.Equal(t, [][]Value{{int64(42)}}, values)
+			_, err = statement.Execute(t.Context())
+			failure = requireError(t, err)
+			require.Equal(t, id, *failure.StatementID)
+			require.False(t, failure.Retryable)
+		})
+	}
+}
+
+func TestStatementInvalidChunkedManifest(t *testing.T) {
+	id := uuid.New()
+	for _, tc := range []struct{ name, result string }{
+		{"unknown delivery", strings.Replace(finishedResult, `"rows":`, `"delivery":"other","rows":`, 1)},
+		{"missing chunks", strings.Replace(chunkedResult(0, "[]"), `,"chunks":[]`, "", 1)},
+		{"null chunk", chunkedResult(0, "[null]")},
+		{"missing num_rows", chunkedResult(0, `[{"uncompressed_bytes":0}]`)},
+		{"missing uncompressed_bytes", chunkedResult(0, `[{"num_rows":0}]`)},
+		{"too few rows", chunkedResult(1, "[]")},
+		{"overflow", chunkedResult(0, `[{"num_rows":18446744073709551615,"uncompressed_bytes":0},{"num_rows":1,"uncompressed_bytes":0}]`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, "/v1/statements/"+id.String(), r.URL.Path)
+				return httpResponse(200, statementJSON(id, "finished", tc.result)), nil
+			})
+			handle := client.StatementHandle(id)
+			_, err := handle.Refresh(t.Context())
+			require.Equal(t, ErrorKindUnexpected, requireError(t, err).Kind)
+			require.Nil(t, handle.Snapshot())
+		})
+	}
+}
+
 func TestStatementResumesWithoutResubmission(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

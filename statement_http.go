@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,9 +51,31 @@ type statementResponse struct {
 	ResultSet *statementResult `json:"result_set"`
 }
 
+func (r *statementResponse) isChunked() bool {
+	return r != nil && r.Status == StatementStatusFinished && r.ResultSet != nil && r.ResultSet.Delivery == statementResultDeliveryChunked
+}
+
+type statementResultDelivery string
+
+const (
+	statementResultDeliveryInline  statementResultDelivery = "inline"
+	statementResultDeliveryChunked statementResultDelivery = "chunked"
+)
+
+type statementResultChunk struct {
+	NumRows           *uint64 `json:"num_rows"`
+	UncompressedBytes *uint64 `json:"uncompressed_bytes"`
+}
+
+type statementChunkResponse struct {
+	Rows json.RawMessage `json:"rows"`
+}
+
 type statementResult struct {
 	Metadata *statementResultMetadata `json:"metadata"`
 	Format   string                   `json:"format"`
+	Delivery statementResultDelivery  `json:"delivery"`
+	Chunks   []*statementResultChunk  `json:"chunks"`
 	Rows     json.RawMessage          `json:"rows"`
 	rows     [][]*string
 }
@@ -146,7 +169,57 @@ func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementRe
 	}
 	defer closeResponseBody(resp.Body)
 	result, _, err := readStatementResponse(resp, &id, "statement response ID does not match handle", false)
+	if result.isChunked() {
+		return c.hydrateChunkedResponse(ctx, id, result)
+	}
 	return result, err
+}
+
+func (c *Client) hydrateChunkedResponse(ctx context.Context, id uuid.UUID, manifest *statementResponse) (*statementResponse, error) {
+	result := *manifest.ResultSet
+	allRows := make([][]*string, 0)
+	for i, chunk := range result.Chunks {
+		endpoint, err := c.resourceURL("statements", id.String(), "chunks", strconv.Itoa(i))
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.do(req)
+		if err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		}
+		accepted := resp.StatusCode == http.StatusOK
+		maxBytes := 0
+		if !accepted {
+			maxBytes = maxDiagnosticBodyBytes
+		}
+		data, err := readResponseBody(resp.Body, maxBytes)
+		closeResponseBody(resp.Body)
+		if err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, "failed to read statement chunk", err)
+		}
+		if !accepted {
+			failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
+			return nil, failure
+		}
+		var chunkResp statementChunkResponse
+		if err := json.Unmarshal(data, &chunkResp); err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode statement chunk", err)
+		}
+		rows, err := decodeResultRows(chunkResp.Rows, *chunk.NumRows, len(result.Metadata.Fields))
+		if err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, fmt.Sprintf("invalid statement chunk %d rows: %v", i, err), err)
+		}
+		allRows = append(allRows, rows...)
+	}
+	result.rows = allRows
+	result.Rows = nil
+	hydrated := *manifest
+	hydrated.ResultSet = &result
+	return &hydrated, nil
 }
 
 func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*StatementCancelResult, *statementResponse, error) {
@@ -308,12 +381,34 @@ func validateFinishedResult(result *statementResult) error {
 			)
 		}
 	}
-	rows, err := decodeResultRows(result.Rows, *result.Metadata.NumRows, len(result.Metadata.Fields))
-	if err != nil {
-		return fmt.Errorf("invalid finished statement result rows: %w", err)
+	switch result.Delivery {
+	case "", statementResultDeliveryInline:
+		rows, err := decodeResultRows(result.Rows, *result.Metadata.NumRows, len(result.Metadata.Fields))
+		if err != nil {
+			return fmt.Errorf("invalid finished statement result rows: %w", err)
+		}
+		result.Rows = nil
+		result.rows = rows
+	case statementResultDeliveryChunked:
+		if result.Chunks == nil {
+			return fmt.Errorf("chunked result has no chunks")
+		}
+		remaining := *result.Metadata.NumRows
+		for i, chunk := range result.Chunks {
+			if chunk == nil || chunk.NumRows == nil || chunk.UncompressedBytes == nil {
+				return fmt.Errorf("chunk %d requires num_rows and uncompressed_bytes", i)
+			}
+			if *chunk.NumRows > remaining {
+				return fmt.Errorf("chunk %d exceeds remaining result row count", i)
+			}
+			remaining -= *chunk.NumRows
+		}
+		if remaining != 0 {
+			return fmt.Errorf("chunk row counts fall short of result num_rows by %d", remaining)
+		}
+	default:
+		return fmt.Errorf("unsupported result delivery %q", result.Delivery)
 	}
-	result.Rows = nil
-	result.rows = rows
 
 	return nil
 }
