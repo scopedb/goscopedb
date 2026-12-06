@@ -298,12 +298,14 @@ func TestStatementTerminalWinsOverInFlightRequest(t *testing.T) {
 				} else {
 					require.NoError(t, <-done)
 				}
+				require.Equal(t, StatementCancelResult{ID: id, Status: StatementStatus(tc.terminal)}, *terminal)
 				terminal.Status = StatementStatusPending
-				if terminal.Error != nil {
-					terminal.Error.Details[0] = '['
+				snapshot := handle.Snapshot()
+				if snapshot.Error != nil {
+					snapshot.Error.Details[0] = '['
 				}
-				if terminal.ResultSet != nil {
-					terminal.ResultSet.Schema[0].Name = "changed"
+				if snapshot.ResultSet != nil {
+					snapshot.ResultSet.Schema[0].Name = "changed"
 				}
 				result, err := handle.Wait(t.Context())
 				switch tc.terminal {
@@ -404,11 +406,146 @@ func TestStatementHandleRejectsAcceptedStatus(t *testing.T) {
 		return httpResponse(http.StatusAccepted, statementJSON(id, "running", "")), nil
 	})
 	handle := client.StatementHandle(id)
-	for _, operation := range []func(context.Context) (*StatementSnapshot, error){handle.Refresh, handle.Cancel} {
-		_, err := operation(t.Context())
+	_, refreshErr := handle.Refresh(t.Context())
+	_, cancelErr := handle.Cancel(t.Context())
+	for _, err := range []error{refreshErr, cancelErr} {
 		failure := requireError(t, err)
 		require.Equal(t, http.StatusAccepted, failure.HTTPStatus)
 		require.Equal(t, id, *failure.StatementID)
 		require.Nil(t, handle.Snapshot())
+	}
+}
+
+func slimCancelJSON(id uuid.UUID, status StatementStatus) string {
+	return fmt.Sprintf(`{"statement_id":%q,"status":%q}`, id, status)
+}
+
+func TestStatementSlimCancel(t *testing.T) {
+	for _, status := range []StatementStatus{StatementStatusCancelled, StatementStatusFinished, StatementStatusFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			id := uuid.New()
+			path := "/v1/statements/" + id.String()
+			calls := 0
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					require.Equal(t, http.MethodPost, r.Method)
+					require.Equal(t, path+"/cancel", r.URL.Path)
+					return httpResponse(200, slimCancelJSON(id, status)), nil
+				}
+				require.Equal(t, 2, calls)
+				require.Equal(t, http.MethodGet, r.Method)
+				require.Equal(t, path, r.URL.Path)
+				extra := finishedResult
+				if status == StatementStatusFailed {
+					extra = `,"error":{"code":"bad_request","message":"invalid query"}`
+				}
+				return httpResponse(200, statementJSON(id, string(status), extra)), nil
+			})
+			handle := client.StatementHandle(id)
+			want := StatementCancelResult{ID: id, Status: status}
+			cancel, err := handle.Cancel(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, want, *cancel)
+			*cancel = StatementCancelResult{}
+			cancel, err = handle.Cancel(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, want, *cancel)
+			require.Nil(t, handle.Snapshot())
+			require.Equal(t, 1, calls)
+
+			result, err := handle.Wait(t.Context())
+			switch status {
+			case StatementStatusCancelled:
+				require.ErrorIs(t, err, ErrStatementCancelled)
+				require.Nil(t, handle.Snapshot())
+				require.Equal(t, 1, calls)
+				return
+			case StatementStatusFinished:
+				require.NoError(t, err)
+				row, found, err := result.First()
+				require.NoError(t, err)
+				require.True(t, found)
+				require.Equal(t, int64(42), row["n"])
+			case StatementStatusFailed:
+				details := requireError(t, err).StatementDetails
+				require.Equal(t, &StatementErrorDetails{Code: StatementErrorCodeBadRequest, Message: "invalid query"}, details)
+			case StatementStatusPending, StatementStatusRunning:
+				t.Fatalf("unexpected non-terminal status %q", status)
+			default:
+				t.Fatalf("unexpected status %q", status)
+			}
+			require.Equal(t, status, handle.Snapshot().Status)
+			require.Equal(t, 2, calls)
+		})
+	}
+}
+
+func TestStatementSlimCancelDuringWait(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		pending bool
+	}{
+		{"poll unavailable", 503, false},
+		{"stale running without snapshot", 200, false},
+		{"stale running after pending", 200, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uuid.New()
+			started, release := make(chan struct{}), make(chan struct{})
+			client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					if tc.pending && !strings.HasSuffix(r.URL.Path, "/cancel") {
+						return httpResponse(202, statementJSON(id, "pending", "")), nil
+					}
+					return httpResponse(200, slimCancelJSON(id, StatementStatusCancelled)), nil
+				}
+				close(started)
+				<-release
+				if tc.status == 503 {
+					return httpResponse(503, `{"message":"unavailable"}`), nil
+				}
+				return httpResponse(200, statementJSON(id, "running", "")), nil
+			})
+			handle := client.StatementHandle(id)
+			if tc.pending {
+				var err error
+				handle, err = client.Statement("SELECT 1").Submit(t.Context())
+				require.NoError(t, err)
+			}
+			previous := handle.Snapshot()
+			done := make(chan error, 1)
+			go func() {
+				_, err := handle.Wait(t.Context())
+				done <- err
+			}()
+			<-started
+			result, err := handle.Cancel(t.Context())
+			close(release)
+			require.NoError(t, err)
+			require.Equal(t, StatementStatusCancelled, result.Status)
+			require.ErrorIs(t, <-done, ErrStatementCancelled)
+			require.Equal(t, previous, handle.Snapshot())
+		})
+	}
+}
+
+func TestStatementCancelRejectsInvalidResponse(t *testing.T) {
+	id := uuid.New()
+	for _, body := range []string{
+		`{"status":"cancelled"}`,
+		slimCancelJSON(uuid.New(), StatementStatusCancelled),
+		fmt.Sprintf(`{"statement_id":%q}`, id),
+		slimCancelJSON(id, StatementStatusRunning),
+		slimCancelJSON(id, StatementStatusPending),
+		slimCancelJSON(id, "unknown"),
+	} {
+		client := newTestClient(t, func(*http.Request) (*http.Response, error) { return httpResponse(200, body), nil })
+		result, err := client.StatementHandle(id).Cancel(t.Context())
+		require.Nil(t, result)
+		failure := requireError(t, err)
+		require.Equal(t, ErrorKindUnexpected, failure.Kind)
+		require.Equal(t, &id, failure.StatementID)
 	}
 }

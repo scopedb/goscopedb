@@ -149,19 +149,49 @@ func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementRe
 	return result, err
 }
 
-func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*statementResponse, error) {
+func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*StatementCancelResult, *statementResponse, error) {
 	req, err := c.resourceURL("statements", statementID.String(), "cancel")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	resp, err := c.postJSON(ctx, req, []byte{})
 	if err != nil {
-		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
 	}
 	defer closeResponseBody(resp.Body)
-	result, _, err := readStatementResponse(resp, &statementID, "statement response ID does not match handle", false)
-	return result, err
+	accepted := resp.StatusCode == http.StatusOK
+	maxBytes := 0
+	if !accepted {
+		maxBytes = maxDiagnosticBodyBytes
+	}
+	data, err := readResponseBody(resp.Body, maxBytes)
+	if err != nil {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to read cancel response", err)
+	}
+	if !accepted {
+		failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
+		return nil, nil, failure
+	}
+
+	var stmtResp statementResponse
+	if err := json.Unmarshal(data, &stmtResp); err != nil {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode cancel response", err)
+	}
+	if stmtResp.ID == uuid.Nil || stmtResp.ID != statementID {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "cancel response ID is missing or does not match handle", nil)
+	}
+	if !stmtResp.Status.Terminated() {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, fmt.Sprintf("invalid cancel response status %q", stmtResp.Status), nil)
+	}
+	result := &StatementCancelResult{ID: stmtResp.ID, Status: stmtResp.Status}
+	if stmtResp.Created.IsZero() {
+		return result, nil, nil
+	}
+	if err := validateStatementResponse(&stmtResp); err != nil {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "invalid statement response: "+err.Error(), err)
+	}
+	return result, &stmtResp, nil
 }
 
 func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
