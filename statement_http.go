@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -31,6 +32,7 @@ const (
 
 type statementRequest struct {
 	Statement      string  `json:"statement"`
+	Format         string  `json:"format,omitempty"`
 	TimeoutSeconds float64 `json:"timeout_seconds,omitempty"`
 }
 
@@ -47,9 +49,31 @@ type statementResponse struct {
 	ResultSet *statementResult `json:"result_set"`
 }
 
+func (r *statementResponse) isChunked() bool {
+	return r != nil && r.Status == StatementStatusFinished && r.ResultSet != nil && r.ResultSet.Delivery == statementResultDeliveryChunked
+}
+
+type statementResultDelivery string
+
+const (
+	statementResultDeliveryInline  statementResultDelivery = "inline"
+	statementResultDeliveryChunked statementResultDelivery = "chunked"
+)
+
+type statementResultChunk struct {
+	NumRows           *uint64 `json:"num_rows"`
+	UncompressedBytes *uint64 `json:"uncompressed_bytes"`
+}
+
+type statementChunkResponse struct {
+	Rows json.RawMessage `json:"rows"`
+}
+
 type statementResult struct {
 	Metadata *statementResultMetadata `json:"metadata"`
 	Format   string                   `json:"format"`
+	Delivery statementResultDelivery  `json:"delivery"`
+	Chunks   []*statementResultChunk  `json:"chunks"`
 	Rows     json.RawMessage          `json:"rows"`
 	rows     [][]*string
 }
@@ -92,10 +116,6 @@ func (c *Client) submitStatement(ctx context.Context, request *statementRequest)
 		return nil, err
 	}
 
-	q := req.Query()
-	q.Set("format", statementResultFormat)
-	req.RawQuery = q.Encode()
-
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -137,10 +157,6 @@ func (c *Client) fetchStatement(ctx context.Context, id string) (*statementRespo
 		return nil, err
 	}
 
-	q := req.Query()
-	q.Set("format", statementResultFormat)
-	req.RawQuery = q.Encode()
-
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, req.String(), nil)
 	if err != nil {
 		return nil, err
@@ -151,26 +167,102 @@ func (c *Client) fetchStatement(ctx context.Context, id string) (*statementRespo
 	}
 	defer closeResponseBody(resp.Body)
 	result, _, err := readStatementResponse(resp, &id, "statement response ID does not match handle", false)
+	if result.isChunked() {
+		return c.hydrateChunkedResponse(ctx, id, result)
+	}
 	return result, err
 }
 
-func (c *Client) cancelStatement(ctx context.Context, statementID string) (*statementResponse, error) {
+func (c *Client) hydrateChunkedResponse(ctx context.Context, id string, manifest *statementResponse) (*statementResponse, error) {
+	result := *manifest.ResultSet
+	allRows := make([][]*string, 0)
+	for i, chunk := range result.Chunks {
+		endpoint, err := c.resourceURL("statements", id, "chunks", strconv.Itoa(i))
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.do(req)
+		if err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		}
+		accepted := resp.StatusCode == http.StatusOK
+		maxBytes := 0
+		if !accepted {
+			maxBytes = maxDiagnosticBodyBytes
+		}
+		data, err := readResponseBody(resp.Body, maxBytes)
+		closeResponseBody(resp.Body)
+		if err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, "failed to read statement chunk", err)
+		}
+		if !accepted {
+			failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
+			return nil, failure
+		}
+		var chunkResp statementChunkResponse
+		if err := json.Unmarshal(data, &chunkResp); err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode statement chunk", err)
+		}
+		rows, err := decodeResultRows(chunkResp.Rows, *chunk.NumRows, len(result.Metadata.Fields))
+		if err != nil {
+			return nil, newResponseError(resp, ErrorKindUnexpected, fmt.Sprintf("invalid statement chunk %d rows: %v", i, err), err)
+		}
+		allRows = append(allRows, rows...)
+	}
+	result.rows = allRows
+	result.Rows = nil
+	hydrated := *manifest
+	hydrated.ResultSet = &result
+	return &hydrated, nil
+}
+
+func (c *Client) cancelStatement(ctx context.Context, statementID string) (*StatementCancelResult, *statementResponse, error) {
 	req, err := c.resourceURL("statements", statementID, "cancel")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	q := req.Query()
-	q.Set("format", statementResultFormat)
-	req.RawQuery = q.Encode()
 
 	resp, err := c.postJSON(ctx, req, []byte{})
 	if err != nil {
-		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
 	}
 	defer closeResponseBody(resp.Body)
-	result, _, err := readStatementResponse(resp, &statementID, "statement response ID does not match handle", false)
-	return result, err
+	accepted := resp.StatusCode == http.StatusOK
+	maxBytes := 0
+	if !accepted {
+		maxBytes = maxDiagnosticBodyBytes
+	}
+	data, err := readResponseBody(resp.Body, maxBytes)
+	if err != nil {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to read cancel response", err)
+	}
+	if !accepted {
+		failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
+		return nil, nil, failure
+	}
+
+	var stmtResp statementResponse
+	if err := json.Unmarshal(data, &stmtResp); err != nil {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode cancel response", err)
+	}
+	if stmtResp.ID == "" || stmtResp.ID != statementID {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "cancel response ID is missing or does not match handle", nil)
+	}
+	if !stmtResp.Status.Terminated() {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, fmt.Sprintf("invalid cancel response status %q", stmtResp.Status), nil)
+	}
+	result := &StatementCancelResult{ID: stmtResp.ID, Status: stmtResp.Status}
+	if stmtResp.Created.IsZero() {
+		return result, nil, nil
+	}
+	if err := validateStatementResponse(&stmtResp); err != nil {
+		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "invalid statement response: "+err.Error(), err)
+	}
+	return result, &stmtResp, nil
 }
 
 func readStatementResponse(resp *http.Response, expectedID *string, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
@@ -287,12 +379,34 @@ func validateFinishedResult(result *statementResult) error {
 			)
 		}
 	}
-	rows, err := decodeResultRows(result.Rows, *result.Metadata.NumRows, len(result.Metadata.Fields))
-	if err != nil {
-		return fmt.Errorf("invalid finished statement result rows: %w", err)
+	switch result.Delivery {
+	case "", statementResultDeliveryInline:
+		rows, err := decodeResultRows(result.Rows, *result.Metadata.NumRows, len(result.Metadata.Fields))
+		if err != nil {
+			return fmt.Errorf("invalid finished statement result rows: %w", err)
+		}
+		result.Rows = nil
+		result.rows = rows
+	case statementResultDeliveryChunked:
+		if result.Chunks == nil {
+			return fmt.Errorf("chunked result has no chunks")
+		}
+		remaining := *result.Metadata.NumRows
+		for i, chunk := range result.Chunks {
+			if chunk == nil || chunk.NumRows == nil || chunk.UncompressedBytes == nil {
+				return fmt.Errorf("chunk %d requires num_rows and uncompressed_bytes", i)
+			}
+			if *chunk.NumRows > remaining {
+				return fmt.Errorf("chunk %d exceeds remaining result row count", i)
+			}
+			remaining -= *chunk.NumRows
+		}
+		if remaining != 0 {
+			return fmt.Errorf("chunk row counts fall short of result num_rows by %d", remaining)
+		}
+	default:
+		return fmt.Errorf("unsupported result delivery %q", result.Delivery)
 	}
-	result.Rows = nil
-	result.rows = rows
 
 	return nil
 }

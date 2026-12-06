@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -54,13 +55,15 @@ func (c *Client) Query(ctx context.Context, scopeql string) (*ResultSet, error) 
 // Submit submits the statement for execution. ScopeDB assigns its ID on acceptance.
 // Failed submissions leave Error.StatementID nil. Only validated HTTP 429 admission
 // refusals are retryable. If the response is lost or the outcome is uncertain,
-// reconcile side effects before replaying a write.
+// reconcile side effects before replaying a write. If the server returns a chunked
+// result manifest, Snapshot is nil until Refresh or Wait fetches the chunks.
 func (s *Statement) Submit(ctx context.Context) (*StatementHandle, error) {
 	if s.MaxElapsed < 0 {
 		return nil, newError(ErrorKindConfigInvalid, "statement elapsed time limit must not be negative", nil)
 	}
 	resp, err := s.c.submitStatement(ctx, &statementRequest{
 		Statement:      s.stmt,
+		Format:         statementResultFormat,
 		TimeoutSeconds: s.MaxElapsed.Seconds(),
 	})
 	if err != nil {
@@ -68,7 +71,11 @@ func (s *Statement) Submit(ctx context.Context) (*StatementHandle, error) {
 	}
 
 	handle := s.c.StatementHandle(resp.ID)
-	handle.resp.Store(resp)
+	if resp.isChunked() {
+		handle.pendingChunked.Store(resp)
+	} else {
+		handle.resp.Store(resp)
+	}
 	return handle, nil
 }
 
@@ -93,9 +100,13 @@ func (s *Statement) Execute(ctx context.Context) (*ResultSet, error) {
 // concurrently, including Cancel while another goroutine is waiting.
 // A handle must not be copied after first use.
 type StatementHandle struct {
-	c    *Client
-	resp atomic.Pointer[statementResponse]
-	id   string
+	c *Client
+	// mu orders snapshot updates with publication of a slim cancel result.
+	mu             sync.Mutex
+	resp           atomic.Pointer[statementResponse]
+	pendingChunked atomic.Pointer[statementResponse]
+	cancelResp     atomic.Pointer[StatementCancelResult]
+	id             string
 }
 
 // StatementSnapshot is one observation of a statement. Error is present for a
@@ -108,6 +119,12 @@ type StatementSnapshot struct {
 	Progress  StatementProgress
 	Error     *StatementErrorDetails
 	ResultSet *ResultSet
+}
+
+// StatementCancelResult reports the terminal status confirmed by Cancel.
+type StatementCancelResult struct {
+	ID     string
+	Status StatementStatus
 }
 
 // ErrStatementCancelled means the server confirmed cancellation. It is distinct
@@ -130,7 +147,8 @@ func (h *StatementHandle) ID() string {
 }
 
 // Snapshot returns the latest local observation without making a request.
-// It is nil until Submit, Refresh, or Cancel receives a response.
+// It is nil until Submit, Refresh, or a full-response Cancel receives a complete observation.
+// After Submit receives a chunked result manifest, Snapshot is nil until Refresh or Wait fetches the chunks.
 func (h *StatementHandle) Snapshot() *StatementSnapshot {
 	return h.resp.Load().snapshot()
 }
@@ -156,8 +174,12 @@ func (r *statementResponse) snapshot() *StatementSnapshot {
 // terminal observation, it also takes precedence over this request's failure.
 // Other request failures leave the cache intact and retain their retry classification.
 func (h *StatementHandle) Refresh(ctx context.Context) (*StatementSnapshot, error) {
+	chunked := h.pendingChunked.Load()
 	if cached := h.resp.Load(); cached != nil && cached.Status.Terminated() {
 		return cached.snapshot(), nil
+	}
+	if chunked != nil {
+		return h.observe(h.c.hydrateChunkedResponse(ctx, h.id, chunked))
 	}
 
 	resp, err := h.c.fetchStatement(ctx, h.id)
@@ -171,20 +193,28 @@ func (h *StatementHandle) observe(resp *statementResponse, err error) (*Statemen
 		}
 		return nil, h.c.redactError(statementError(err, &h.id))
 	}
-	for {
-		previous := h.resp.Load()
-		// Requests can complete out of order. Never replace a terminal response
-		// or move a running statement back to pending. Within one active state,
-		// retain the observation with the greater elapsed time.
-		if previous != nil && (previous.Status.Terminated() ||
-			(previous.Status == StatementStatusRunning && resp.Status == StatementStatusPending) ||
-			(previous.Status == resp.Status && previous.Progress.NanosFromSubmitted > resp.Progress.NanosFromSubmitted)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	previous := h.resp.Load()
+	if h.cancelResp.Load() != nil && !resp.Status.Terminated() {
+		if previous != nil {
 			return previous.snapshot(), nil
 		}
-		if h.resp.CompareAndSwap(previous, resp) {
-			return resp.snapshot(), nil
-		}
+		return resp.snapshot(), nil
 	}
+	// Requests can complete out of order. Never replace a terminal response
+	// or move a running statement back to pending. Within one active state,
+	// retain the observation with the greater elapsed time.
+	if previous != nil && (previous.Status.Terminated() ||
+		(previous.Status == StatementStatusRunning && resp.Status == StatementStatusPending) ||
+		(previous.Status == resp.Status && previous.Progress.NanosFromSubmitted > resp.Progress.NanosFromSubmitted)) {
+		return previous.snapshot(), nil
+	}
+	h.resp.Store(resp)
+	if resp.Status.Terminated() {
+		h.pendingChunked.Store(nil)
+	}
+	return resp.snapshot(), nil
 }
 
 // Wait polls until the statement is finished, failed, or cancelled.
@@ -196,7 +226,13 @@ func (h *StatementHandle) Wait(ctx context.Context) (*ResultSet, error) {
 	delay := 5 * time.Millisecond
 	maxDelay := time.Second
 	for {
+		if h.cancelledWithoutSnapshot() {
+			return nil, h.cancelledError()
+		}
 		snapshot, err := h.Refresh(ctx)
+		if h.cancelledWithoutSnapshot() {
+			return nil, h.cancelledError()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -215,12 +251,7 @@ func (h *StatementHandle) Wait(ctx context.Context) (*ResultSet, error) {
 				StatementID:      new(h.id),
 			}
 		case StatementStatusCancelled:
-			return nil, &Error{
-				Kind:        ErrorKindStatementFailed,
-				Message:     fmt.Sprintf("statement %s was cancelled", h.id),
-				cause:       ErrStatementCancelled,
-				StatementID: new(h.id),
-			}
+			return nil, h.cancelledError()
 		case StatementStatusPending, StatementStatusRunning:
 			// Keep polling below.
 		default:
@@ -244,16 +275,67 @@ func (h *StatementHandle) Wait(ctx context.Context) (*ResultSet, error) {
 	}
 }
 
-// Cancel requests server cancellation and returns the complete observation.
-// Completion may win the race: inspect Status, ResultSet, and Error. A cached
-// terminal observation is returned without making another request and takes
-// precedence over a failed in-flight cancellation request.
-func (h *StatementHandle) Cancel(ctx context.Context) (*StatementSnapshot, error) {
-	if cached := h.resp.Load(); cached != nil && cached.Status.Terminated() {
-		return cached.snapshot(), nil
+func (h *StatementHandle) cancelledWithoutSnapshot() bool {
+	cancel := h.cancelResp.Load()
+	if cancel == nil || cancel.Status != StatementStatusCancelled {
+		return false
 	}
-	resp, err := h.c.cancelStatement(ctx, h.id)
-	return h.observe(resp, err)
+	full := h.resp.Load()
+	return full == nil || !full.Status.Terminated()
+}
+
+func (h *StatementHandle) cancelledError() *Error {
+	return &Error{
+		Kind:        ErrorKindStatementFailed,
+		Message:     fmt.Sprintf("statement %s was cancelled", h.id),
+		cause:       ErrStatementCancelled,
+		StatementID: new(h.id),
+	}
+}
+
+// Cancel requests server cancellation and returns the confirmed terminal status.
+// If execution finished or failed, use Wait to retrieve its result or error.
+func (h *StatementHandle) Cancel(ctx context.Context) (*StatementCancelResult, error) {
+	if cached := h.cachedCancelResult(); cached != nil {
+		return cached, nil
+	}
+	result, full, err := h.c.cancelStatement(ctx, h.id)
+	if err != nil {
+		if cached := h.cachedCancelResult(); cached != nil {
+			return cached, nil
+		}
+		return nil, h.c.redactError(statementError(err, &h.id))
+	}
+	if full.isChunked() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if cached := h.resp.Load(); cached == nil || !cached.Status.Terminated() {
+			h.pendingChunked.Store(full)
+		}
+		return h.cachedCancelResult(), nil
+	}
+	if full != nil {
+		snapshot, _ := h.observe(full, nil)
+		return &StatementCancelResult{ID: snapshot.ID, Status: snapshot.Status}, nil
+	}
+	h.mu.Lock()
+	h.cancelResp.CompareAndSwap(nil, result)
+	h.mu.Unlock()
+	return h.cachedCancelResult(), nil
+}
+
+func (h *StatementHandle) cachedCancelResult() *StatementCancelResult {
+	pending := h.pendingChunked.Load()
+	if cached := h.resp.Load(); cached != nil && cached.Status.Terminated() {
+		return &StatementCancelResult{ID: cached.ID, Status: cached.Status}
+	}
+	if pending != nil {
+		return &StatementCancelResult{ID: pending.ID, Status: pending.Status}
+	}
+	if cached := h.cancelResp.Load(); cached != nil {
+		return new(*cached)
+	}
+	return nil
 }
 
 // StatementStatus is a string that represents the status of a statement.
