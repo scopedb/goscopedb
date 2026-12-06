@@ -34,7 +34,7 @@ import (
 func TestClientWireRequests(t *testing.T) {
 	for _, codec := range []Compression{"", CompressionGzip} {
 		t.Run(string(codec), func(t *testing.T) {
-			id := uuid.New()
+			id := uuid.NewString()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
 				assert.Equal(t, http.MethodPost, r.Method)
@@ -125,7 +125,7 @@ func TestRedirectErrorsPreserveHTTPDiagnostics(t *testing.T) {
 	t.Cleanup(httpClient.CloseIdleConnections)
 	client, err := NewClient(Config{Endpoint: server.URL, HTTPClient: httpClient})
 	require.NoError(t, err)
-	id := uuid.New()
+	id := uuid.NewString()
 	for _, operation := range []string{"append", "submit", "refresh", "cancel", "catalog read", "catalog write"} {
 		t.Run(operation, func(t *testing.T) {
 			var err error

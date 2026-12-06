@@ -23,8 +23,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -39,7 +37,7 @@ type statementRequest struct {
 }
 
 type statementResponse struct {
-	ID       uuid.UUID         `json:"statement_id"`
+	ID       string            `json:"statement_id"`
 	Progress StatementProgress `json:"progress"`
 	Status   StatementStatus   `json:"status"`
 	Created  time.Time         `json:"created_at"`
@@ -153,8 +151,8 @@ func (c *Client) submitStatement(ctx context.Context, request *statementRequest)
 	return result, nil
 }
 
-func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementResponse, error) {
-	req, err := c.resourceURL("statements", id.String())
+func (c *Client) fetchStatement(ctx context.Context, id string) (*statementResponse, error) {
+	req, err := c.resourceURL("statements", id)
 	if err != nil {
 		return nil, err
 	}
@@ -175,11 +173,11 @@ func (c *Client) fetchStatement(ctx context.Context, id uuid.UUID) (*statementRe
 	return result, err
 }
 
-func (c *Client) hydrateChunkedResponse(ctx context.Context, id uuid.UUID, manifest *statementResponse) (*statementResponse, error) {
+func (c *Client) hydrateChunkedResponse(ctx context.Context, id string, manifest *statementResponse) (*statementResponse, error) {
 	result := *manifest.ResultSet
 	allRows := make([][]*string, 0)
 	for i, chunk := range result.Chunks {
-		endpoint, err := c.resourceURL("statements", id.String(), "chunks", strconv.Itoa(i))
+		endpoint, err := c.resourceURL("statements", id, "chunks", strconv.Itoa(i))
 		if err != nil {
 			return nil, err
 		}
@@ -222,8 +220,8 @@ func (c *Client) hydrateChunkedResponse(ctx context.Context, id uuid.UUID, manif
 	return &hydrated, nil
 }
 
-func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*StatementCancelResult, *statementResponse, error) {
-	req, err := c.resourceURL("statements", statementID.String(), "cancel")
+func (c *Client) cancelStatement(ctx context.Context, statementID string) (*StatementCancelResult, *statementResponse, error) {
+	req, err := c.resourceURL("statements", statementID, "cancel")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -251,7 +249,7 @@ func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*S
 	if err := json.Unmarshal(data, &stmtResp); err != nil {
 		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode cancel response", err)
 	}
-	if stmtResp.ID == uuid.Nil || stmtResp.ID != statementID {
+	if stmtResp.ID == "" || stmtResp.ID != statementID {
 		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "cancel response ID is missing or does not match handle", nil)
 	}
 	if !stmtResp.Status.Terminated() {
@@ -267,7 +265,7 @@ func (c *Client) cancelStatement(ctx context.Context, statementID uuid.UUID) (*S
 	return result, &stmtResp, nil
 }
 
-func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
+func readStatementResponse(resp *http.Response, expectedID *string, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
 	accepted := resp.StatusCode == http.StatusOK || (submit && resp.StatusCode == http.StatusAccepted)
 	maxBytes := 0
 	if !accepted {
@@ -304,7 +302,7 @@ func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchM
 			nil,
 		)
 	}
-	if stmtResp.ID != uuid.Nil && expectedID != nil && stmtResp.ID != *expectedID {
+	if stmtResp.ID != "" && expectedID != nil && stmtResp.ID != *expectedID {
 		return nil, false, newResponseError(
 			resp,
 			ErrorKindUnexpected,
@@ -324,7 +322,7 @@ func readStatementResponse(resp *http.Response, expectedID *uuid.UUID, mismatchM
 }
 
 func validateStatementResponse(resp *statementResponse) error {
-	if resp.ID == uuid.Nil {
+	if resp.ID == "" {
 		return fmt.Errorf("statement_id is missing")
 	}
 	if resp.Created.IsZero() {
