@@ -131,9 +131,7 @@ type StatementCancelResult struct {
 // from context.Canceled, which only describes a local request or wait.
 var ErrStatementCancelled = errors.New("statement was cancelled")
 
-// StatementHandle creates a handle for an existing statement ID without
-// making a request. The ID is opaque: store it verbatim and pass it back
-// unchanged, because restricted API keys receive IDs with an ownership tag.
+// StatementHandle creates a new StatementHandle with the given ID.
 func (c *Client) StatementHandle(id string) *StatementHandle {
 	return &StatementHandle{
 		c:  c,
@@ -141,7 +139,7 @@ func (c *Client) StatementHandle(id string) *StatementHandle {
 	}
 }
 
-// ID returns the server-assigned statement ID represented by this handle.
+// ID returns the statement ID represented by this handle.
 func (h *StatementHandle) ID() string {
 	return h.id
 }
