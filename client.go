@@ -21,8 +21,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // Client provides access to ScopeDB APIs and is safe for concurrent use.
@@ -92,6 +96,39 @@ func (c *Client) Close() {
 	if c.ownsHTTPClient {
 		c.httpClient.CloseIdleConnections()
 	}
+}
+
+var clientHeader = defaultClientHeader()
+
+func defaultClientHeader() string {
+	var version string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		version = sdkModuleVersion(info)
+	}
+	return "goscopedb/" + normalizeModuleVersion(version)
+}
+
+func sdkModuleVersion(info *debug.BuildInfo) string {
+	const modulePath = "github.com/scopedb/goscopedb"
+	if info.Main.Path == modulePath {
+		return info.Main.Version
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == modulePath {
+			if dep.Replace != nil {
+				return dep.Replace.Version
+			}
+			return dep.Version
+		}
+	}
+	return ""
+}
+
+func normalizeModuleVersion(raw string) string {
+	if !semver.IsValid(raw) || strings.Count(raw, ".") < 2 || module.IsPseudoVersion(raw) || strings.Contains(raw, "+dirty") {
+		return "dev"
+	}
+	return strings.TrimPrefix(raw, "v")
 }
 
 func normalizeEndpoint(raw string) (*url.URL, error) {
