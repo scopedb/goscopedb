@@ -41,7 +41,7 @@ func (c *CatalogResource[T]) Raw() *CatalogResource[json.RawMessage] {
 // Get returns a complete definition, without pagination. Typed definitions reject
 // unknown fields to prevent lossy read-modify-write cycles; use Raw to retain them.
 func (c *CatalogResource[T]) Get(ctx context.Context) (CatalogSnapshot[T], error) {
-	data, resp, err := c.request(ctx, http.MethodGet, nil, CatalogOptions{})
+	data, resp, err := c.client.catalogRequest(ctx, http.MethodGet, c.resource, nil, CatalogOptions{}, 0)
 	if err != nil {
 		return CatalogSnapshot[T]{}, err
 	}
@@ -85,7 +85,7 @@ func (c *CatalogResource[T]) mutate(ctx context.Context, method string, data []b
 	if len(options) == 1 {
 		controls = options[0]
 	}
-	data, resp, err := c.request(ctx, method, data, controls)
+	data, resp, err := c.client.catalogRequest(ctx, method, c.resource, data, controls, 0)
 	if err != nil {
 		return CatalogResult[T]{}, err
 	}
@@ -131,8 +131,8 @@ func decodeCatalogDefinition(data []byte, target any) error {
 	return nil
 }
 
-func (c *CatalogResource[T]) request(ctx context.Context, method string, data []byte, options CatalogOptions) ([]byte, *http.Response, error) {
-	endpoint, err := c.client.resourceURL(c.resource...)
+func (c *Client) catalogRequest(ctx context.Context, method string, resource []string, data []byte, options CatalogOptions, maxBytes int) ([]byte, *http.Response, error) {
+	endpoint, err := c.resourceURL(resource...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -158,12 +158,12 @@ func (c *CatalogResource[T]) request(ctx context.Context, method string, data []
 		return nil, nil, err
 	}
 	writing := method != http.MethodGet && !options.DryRun
-	if method != http.MethodGet && c.client.writeTimeout > 0 {
-		writeCtx, cancel := context.WithTimeout(ctx, c.client.writeTimeout)
+	if method != http.MethodGet && c.writeTimeout > 0 {
+		writeCtx, cancel := context.WithTimeout(ctx, c.writeTimeout)
 		defer cancel()
 		req = req.WithContext(writeCtx)
 	}
-	resp, err := c.client.do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		failure := newResponseError(resp, ErrorKindCatalogFailed, "catalog request failed", err)
 		if writing {
@@ -176,7 +176,6 @@ func (c *CatalogResource[T]) request(ctx context.Context, method string, data []
 		return nil, nil, failure
 	}
 	defer closeResponseBody(resp.Body)
-	maxBytes := 0
 	if resp.StatusCode != http.StatusOK {
 		maxBytes = maxDiagnosticBodyBytes
 	}
@@ -201,7 +200,7 @@ func (c *CatalogResource[T]) request(ctx context.Context, method string, data []
 				failure.CatalogOutcome = CatalogMutationRejected
 			}
 		}
-		return nil, nil, c.client.redactError(failure)
+		return nil, nil, c.redactError(failure)
 	}
 	return body, resp, nil
 }

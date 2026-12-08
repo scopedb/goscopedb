@@ -35,6 +35,7 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 	}{
 		{name: "statement", status: 503, code: "statement_submission_outcome_unknown"},
 		{name: "catalog", status: 502},
+		{name: "table stats", status: 200},
 		{name: "append acknowledgement", status: 200, appendState: AppendOutcomeAmbiguous},
 		{name: "append rate limit", status: 429, appendState: AppendOutcomeAmbiguous},
 		{name: "append stream", status: 503, appendState: AppendOutcomeAmbiguous},
@@ -43,7 +44,9 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 			// The prefix remains valid JSON if the oversized whitespace is cut,
 			// but must not be trusted as a complete acknowledgement.
 			prefix := `{"code":"rejected","message":"server rejected","retryable":true,"details":{"status":"rejected","row_errors":[]}}`
-			if test.status == http.StatusOK {
+			if test.name == "table stats" {
+				prefix = `{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":0}`
+			} else if test.status == http.StatusOK {
 				prefix = `{"status":"committed","num_rows_inserted":1}`
 			}
 			data := prefix + strings.Repeat(" ", 2*maxDiagnosticBodyBytes)
@@ -61,6 +64,8 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 				_, err = client.Query(t.Context(), "SELECT 1")
 			case "catalog":
 				_, err = client.Catalog().Apply(t.Context(), &CatalogDocument{})
+			case "table stats":
+				_, err = client.Table("events").Stats(t.Context())
 			case "append stream":
 				stream, err = client.Table("events").AppendStream(AppendStreamOptions{MaxBufferedBytes: 1024})
 				require.NoError(t, err)

@@ -49,4 +49,4 @@ Use `AppendDetails.Status` to distinguish `AppendOutcomeFailed` from `AppendOutc
 
 ## Response limits
 
-HTTP error bodies and Append acknowledgements are limited to 64 KiB after decompression. `errors.Is(err, scopedb.ErrResponseTooLarge)` identifies overflow. HTTP metadata remains available, but the oversized body is discarded. Oversized Append responses remain ambiguous, including HTTP 429. Successful Statement results and Catalog definitions are outside this diagnostic limit.
+HTTP error bodies, Append acknowledgements, and table stats responses are limited to 64 KiB after decompression. `errors.Is(err, scopedb.ErrResponseTooLarge)` identifies overflow. HTTP metadata remains available, but the oversized body is discarded. Oversized Append responses remain ambiguous, including HTTP 429. Successful Statement results and Catalog definitions are outside this diagnostic limit.

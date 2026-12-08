@@ -19,7 +19,9 @@ package scopedb
 import (
 	"cmp"
 	"context"
+	"encoding/json/v2"
 	"fmt"
+	"net/http"
 	"strings"
 )
 
@@ -47,6 +49,31 @@ func (c *Client) Table(tableName string) *Table {
 // The selector captures the current database, schema, and name.
 func (t *Table) Catalog() *CatalogResource[*CatalogTable] {
 	return t.c.Catalog().Table(t.databaseName(), t.schemaName(), t.Name)
+}
+
+// TableStats holds row count and storage sizes for a table.
+type TableStats struct {
+	NumRows           int64 `json:"num_rows"`
+	CompressedBytes   int64 `json:"compressed_bytes"`
+	UncompressedBytes int64 `json:"uncompressed_bytes"`
+}
+
+// Stats returns the table's row count and storage sizes. A null count or size is reported as zero.
+func (t *Table) Stats(ctx context.Context) (TableStats, error) {
+	resource := append(t.Catalog().resource, "stats")
+	data, resp, err := t.c.catalogRequest(ctx, http.MethodGet, resource, nil, CatalogOptions{}, maxDiagnosticBodyBytes)
+	if err != nil {
+		return TableStats{}, err
+	}
+	const missing = -1
+	stats := &TableStats{NumRows: missing, CompressedBytes: missing, UncompressedBytes: missing}
+	if err := json.Unmarshal(data, &stats); err != nil {
+		return TableStats{}, newResponseError(resp, ErrorKindCatalogFailed, "invalid table stats response", err)
+	}
+	if stats == nil || stats.NumRows < 0 || stats.CompressedBytes < 0 || stats.UncompressedBytes < 0 {
+		return TableStats{}, newResponseError(resp, ErrorKindCatalogFailed, "invalid table stats response: missing or negative count", nil)
+	}
+	return *stats, nil
 }
 
 // AppendNDJSON sends one caller-encoded NDJSON request of at most 8 MiB
