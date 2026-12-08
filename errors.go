@@ -23,8 +23,8 @@ import (
 	"time"
 )
 
-// ErrResponseTooLarge means an HTTP error body or Append acknowledgement
-// exceeded the 64 KiB read limit. The oversized body is not retained.
+// ErrResponseTooLarge means an HTTP error body, Append acknowledgement, or
+// table stats response exceeded the 64 KiB read limit. The body is discarded.
 var ErrResponseTooLarge = errors.New("response body exceeds the 64 KiB limit")
 
 // ErrorKind identifies the operation-level category of a ScopeDB error.

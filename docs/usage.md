@@ -98,6 +98,18 @@ The default call applies immediately and rejects changes that may lose data. App
 
 Pass one `CatalogOptions` value when you need a dry run, a version precondition, or explicit authorization for destructive changes. The same optional options are accepted by Catalog `Apply` and `Delete`.
 
+### Read table statistics
+
+Call `Stats(ctx)` on a table to read its row count and storage sizes. Set the table's `Database` and `Schema` fields to select a table outside `scopedb.public`. A JSON `null` for any count or size is returned as zero.
+
+```go
+stats, err := client.Table("events").Stats(ctx)
+if err != nil {
+	return err
+}
+fmt.Println(stats.NumRows, stats.CompressedBytes, stats.UncompressedBytes)
+```
+
 ### Review and apply a change
 
 The Catalog API reads complete definitions and replaces resources atomically.
