@@ -8,9 +8,9 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 * Change statement identifiers from `uuid.UUID` to `string` in `StatementSnapshot.ID`, `StatementHandle.ID()`, `Client.StatementHandle(id)`, and `Error.StatementID`. Restricted API keys identify statements as `<statement-uuid>.<ownership-tag>`, which are not UUIDs; treat the identifier as an opaque server token and pass it back unchanged. See [Upgrade from 0.9 to 0.10](docs/migration-0.10.md#opaque-statement-identifiers).
 
-### New Features
+### Improvements
 
-* Send `X-ScopeDB-Client: goscopedb/<version>` on every request and allow applications to override the header with `Config.Client`.
+* Send `X-ScopeDB-Client: goscopedb/<version>` on every request.
 
 ## v0.9.0 (2026-12-05)
 

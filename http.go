@@ -65,7 +65,7 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 	if c.authorization != "" {
 		req.Header.Set("Authorization", c.authorization)
 	}
-	req.Header.Set("X-ScopeDB-Client", c.clientHeader)
+	req.Header.Set("X-ScopeDB-Client", clientHeader)
 	return c.httpClient.Do(req)
 }
 

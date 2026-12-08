@@ -35,7 +35,6 @@ type Client struct {
 	endpoint       *url.URL
 	httpClient     *http.Client
 	authorization  string
-	clientHeader   string
 	compression    Compression
 	ownsHTTPClient bool
 	writeTimeout   time.Duration
@@ -70,15 +69,6 @@ func NewClient(config Config) (*Client, error) {
 		return nil, newError(ErrorKindConfigInvalid, "write timeout must not be negative", nil)
 	}
 
-	clientHeader := config.Client
-	if clientHeader == "" {
-		clientHeader = defaultClientHeader()
-	} else if strings.TrimSpace(clientHeader) != clientHeader {
-		return nil, newError(ErrorKindConfigInvalid, "client header must not have leading or trailing whitespace", nil)
-	} else if strings.IndexFunc(clientHeader, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
-		return nil, newError(ErrorKindConfigInvalid, "client header must not contain ASCII control characters", nil)
-	}
-
 	standardClient := config.HTTPClient
 	owned := false
 	if standardClient == nil {
@@ -94,7 +84,6 @@ func NewClient(config Config) (*Client, error) {
 		endpoint:       endpoint,
 		httpClient:     standardClient,
 		authorization:  authorization,
-		clientHeader:   clientHeader,
 		compression:    compression,
 		ownsHTTPClient: owned,
 		writeTimeout:   writeTimeout,
@@ -108,6 +97,8 @@ func (c *Client) Close() {
 		c.httpClient.CloseIdleConnections()
 	}
 }
+
+var clientHeader = defaultClientHeader()
 
 func defaultClientHeader() string {
 	var version string

@@ -33,23 +33,12 @@ import (
 )
 
 func TestClientWireRequests(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		codec  Compression
-		client string
-	}{
-		{name: "defaults"},
-		{name: "overrides", codec: CompressionGzip, client: "scopedb-cli/0.3.0"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, codec := range []Compression{"", CompressionGzip} {
+		t.Run(string(codec), func(t *testing.T) {
 			id := uuid.NewString()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
-				if tc.client == "" {
-					assert.Regexp(t, `^goscopedb/(dev|[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$`, r.Header.Get("X-ScopeDB-Client"))
-				} else {
-					assert.Equal(t, tc.client, r.Header.Get("X-ScopeDB-Client"))
-				}
+				assert.Regexp(t, `^goscopedb/(dev|[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$`, r.Header.Get("X-ScopeDB-Client"))
 				if r.Method == http.MethodGet {
 					assert.Equal(t, "/proxy/v1/catalog/databases/db%2Farchive/schemas/public/tables/events%3F%23%2Fraw", r.URL.EscapedPath())
 					w.Header().Set("ETag", `"1"`)
@@ -57,7 +46,7 @@ func TestClientWireRequests(t *testing.T) {
 					return
 				}
 				assert.Equal(t, http.MethodPost, r.Method)
-				wantCodec := tc.codec
+				wantCodec := codec
 				if wantCodec == "" {
 					wantCodec = CompressionZstd
 				}
@@ -81,7 +70,7 @@ func TestClientWireRequests(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client, err := NewClient(Config{Endpoint: server.URL + "/proxy", APIKey: "test-key", Compression: tc.codec, Client: tc.client})
+			client, err := NewClient(Config{Endpoint: server.URL + "/proxy", APIKey: "test-key", Compression: codec})
 			require.NoError(t, err)
 			t.Cleanup(client.Close)
 			result, err := client.Query(t.Context(), "SELECT 42")
@@ -133,13 +122,6 @@ func TestSDKModuleVersion(t *testing.T) {
 	require.Equal(t, sdk.Replace.Version, sdkModuleVersion(info))
 	sdk.Replace = &debug.Module{Path: "../goscopedb"}
 	require.Empty(t, sdkModuleVersion(info))
-}
-
-func TestClientRejectsInvalidClientHeader(t *testing.T) {
-	for _, value := range []string{" ", " sdk", "sdk ", "sdk\nname", "sdk\tname", "sdk\x00name", "sdk\x7fname"} {
-		_, err := NewClient(Config{Endpoint: "https://example.com", Client: value})
-		require.Equal(t, ErrorKindConfigInvalid, requireError(t, err).Kind, "header %q", value)
-	}
 }
 
 func TestClientRedirectPolicyAndOwnership(t *testing.T) {
