@@ -7,6 +7,7 @@ require (
 	github.com/klauspost/compress v1.18.5
 	github.com/stretchr/testify v1.10.0
 	go.uber.org/goleak v1.3.0
+	golang.org/x/mod v0.43.0
 )
 
 require (

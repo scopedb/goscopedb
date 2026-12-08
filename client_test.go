@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,13 +33,31 @@ import (
 )
 
 func TestClientWireRequests(t *testing.T) {
-	for _, codec := range []Compression{"", CompressionGzip} {
-		t.Run(string(codec), func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		codec  Compression
+		client string
+	}{
+		{name: "defaults"},
+		{name: "overrides", codec: CompressionGzip, client: "scopedb-cli/0.3.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			id := uuid.NewString()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
+				if tc.client == "" {
+					assert.Regexp(t, `^goscopedb/(dev|[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?)$`, r.Header.Get("X-ScopeDB-Client"))
+				} else {
+					assert.Equal(t, tc.client, r.Header.Get("X-ScopeDB-Client"))
+				}
+				if r.Method == http.MethodGet {
+					assert.Equal(t, "/proxy/v1/catalog/databases/db%2Farchive/schemas/public/tables/events%3F%23%2Fraw", r.URL.EscapedPath())
+					w.Header().Set("ETag", `"1"`)
+					_, _ = w.Write([]byte(`{"name":"events?#/raw"}`))
+					return
+				}
 				assert.Equal(t, http.MethodPost, r.Method)
-				wantCodec := codec
+				wantCodec := tc.codec
 				if wantCodec == "" {
 					wantCodec = CompressionZstd
 				}
@@ -62,7 +81,7 @@ func TestClientWireRequests(t *testing.T) {
 				}
 			}))
 			t.Cleanup(server.Close)
-			client, err := NewClient(Config{Endpoint: server.URL + "/proxy", APIKey: "test-key", Compression: codec})
+			client, err := NewClient(Config{Endpoint: server.URL + "/proxy", APIKey: "test-key", Compression: tc.codec, Client: tc.client})
 			require.NoError(t, err)
 			t.Cleanup(client.Close)
 			result, err := client.Query(t.Context(), "SELECT 42")
@@ -76,7 +95,50 @@ func TestClientWireRequests(t *testing.T) {
 			appended, err := table.AppendNDJSON(t.Context(), []byte("{}\n\n  \n{}"))
 			require.NoError(t, err)
 			require.EqualValues(t, 2, appended.NumRowsInserted)
+			_, err = table.Catalog().Get(t.Context())
+			require.NoError(t, err)
 		})
+	}
+}
+
+func TestNormalizeModuleVersion(t *testing.T) {
+	for raw, want := range map[string]string{
+		"v0.9.0":                               "0.9.0",
+		"v0.9.0-rc.1":                          "0.9.0-rc.1",
+		"v0.9.0+build.2":                       "0.9.0+build.2",
+		"":                                     "dev",
+		"(devel)":                              "dev",
+		"v0.9":                                 "dev",
+		"v0.9.00":                              "dev",
+		"v0.9.0+dirty":                         "dev",
+		"v0.0.0-20261208010203-abcdef123456":   "dev",
+		"v0.9.1-0.20261208010203-abcdef123456": "dev",
+		"v0.9.0-rc.1.0.20261208010203-abcdef123456": "dev",
+	} {
+		require.Equal(t, want, normalizeModuleVersion(raw), "version %q", raw)
+	}
+}
+
+func TestSDKModuleVersion(t *testing.T) {
+	sdk := debug.Module{Path: "github.com/scopedb/goscopedb", Version: "v0.9.0"}
+	info := &debug.BuildInfo{Main: sdk}
+	require.Equal(t, sdk.Version, sdkModuleVersion(info))
+
+	info.Main = debug.Module{Path: "example.com/app", Version: "v1.2.3"}
+	require.Empty(t, sdkModuleVersion(info))
+	info.Deps = []*debug.Module{&sdk}
+	require.Equal(t, sdk.Version, sdkModuleVersion(info))
+
+	sdk.Replace = &debug.Module{Path: "example.com/fork", Version: "v0.9.1-rc.1"}
+	require.Equal(t, sdk.Replace.Version, sdkModuleVersion(info))
+	sdk.Replace = &debug.Module{Path: "../goscopedb"}
+	require.Empty(t, sdkModuleVersion(info))
+}
+
+func TestClientRejectsInvalidClientHeader(t *testing.T) {
+	for _, value := range []string{" ", " sdk", "sdk ", "sdk\nname", "sdk\tname", "sdk\x00name", "sdk\x7fname"} {
+		_, err := NewClient(Config{Endpoint: "https://example.com", Client: value})
+		require.Equal(t, ErrorKindConfigInvalid, requireError(t, err).Kind, "header %q", value)
 	}
 }
 

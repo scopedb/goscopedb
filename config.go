@@ -40,6 +40,9 @@ type Config struct {
 	// When provided, the client sends it as the Authorization header using the
 	// Bearer scheme.
 	APIKey string `json:"api_key"`
+	// Client overrides the X-ScopeDB-Client header (for example, "scopedb-cli/0.3.0").
+	// When empty, it defaults to "goscopedb/<version>".
+	Client string `json:"client"`
 	// Compression controls Statement and Append request bodies, including direct
 	// table appends and AppendStream batches. Catalog JSON is not compressed.
 	//

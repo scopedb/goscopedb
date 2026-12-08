@@ -2,6 +2,8 @@
 
 Create a client with `NewClient(Config{Endpoint: ..., APIKey: ...})` and reuse it across queries and writes. The SDK validates configuration at construction. `APIKey` supplies bearer authentication; keep credentials in trusted server-side code.
 
+Every request sends `X-ScopeDB-Client: goscopedb/<version>`, using the SDK's module version without the leading `v`. Development builds of the SDK, including pseudo-versions and local replacements, use `goscopedb/dev`. Set `Config.Client` to identify your application instead, for example `scopedb-cli/0.3.0`. The value must be free of surrounding whitespace and ASCII control characters.
+
 ## Timeouts
 
 | Operation                                            | Deadline                                                                  |
