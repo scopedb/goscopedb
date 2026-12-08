@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -61,11 +62,41 @@ func newDefaultTransport() *http.Transport {
 	}
 }
 
+const modulePath = "github.com/scopedb/goscopedb"
+
+func clientHeader() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "goscopedb/devel"
+	}
+	return clientHeaderValue(info)
+}
+
+func clientHeaderValue(info *debug.BuildInfo) string {
+	if info == nil {
+		return "goscopedb/devel"
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != modulePath {
+			continue
+		}
+		version := dep.Version
+		if dep.Replace != nil && dep.Replace.Version != "" {
+			version = dep.Replace.Version
+		}
+		if version != "" {
+			return "goscopedb/" + version
+		}
+		break
+	}
+	return "goscopedb/devel"
+}
+
 func (c *Client) do(req *http.Request) (*http.Response, error) {
 	if c.authorization != "" {
 		req.Header.Set("Authorization", c.authorization)
 	}
-	req.Header.Set("X-ScopeDB-Client", "goscopedb")
+	req.Header.Set("X-ScopeDB-Client", clientHeader())
 	return c.httpClient.Do(req)
 }
 

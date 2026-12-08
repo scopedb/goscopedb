@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+* Send `X-ScopeDB-Client: goscopedb/<version>` instead of the bare SDK name, resolving the version from the build so servers can attribute requests to a specific SDK release.
+
 ## v0.9.0 (2026-12-05)
 
 ### Breaking Changes

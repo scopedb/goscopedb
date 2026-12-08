@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -37,6 +38,8 @@ func TestClientWireRequests(t *testing.T) {
 			id := uuid.New()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "Bearer test-key", r.Header.Get("Authorization"))
+				assert.True(t, strings.HasPrefix(r.Header.Get("X-ScopeDB-Client"), "goscopedb/"), r.Header.Get("X-ScopeDB-Client"))
+				assert.NotEqual(t, "goscopedb/", r.Header.Get("X-ScopeDB-Client"))
 				assert.Equal(t, http.MethodPost, r.Method)
 				wantCodec := codec
 				if wantCodec == "" {
@@ -197,4 +200,37 @@ func TestClientRejectsUnsafeDestinations(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = client.Table("events").AppendNDJSON(ctx, []byte(`{}`))
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestClientHeaderVersion(t *testing.T) {
+	dependency := func(path string, version string, replace *debug.Module) *debug.Module {
+		return &debug.Module{Path: path, Version: version, Replace: replace}
+	}
+	for _, tc := range []struct {
+		name string
+		info *debug.BuildInfo
+		want string
+	}{
+		{name: "no build info", info: nil, want: "goscopedb/devel"},
+		{name: "absent dependency", info: &debug.BuildInfo{}, want: "goscopedb/devel"},
+		{
+			name: "dependency version",
+			info: &debug.BuildInfo{Deps: []*debug.Module{dependency("github.com/scopedb/goscopedb", "v0.9.0", nil)}},
+			want: "goscopedb/v0.9.0",
+		},
+		{
+			name: "replaced dependency",
+			info: &debug.BuildInfo{Deps: []*debug.Module{dependency("github.com/scopedb/goscopedb", "v0.9.0", dependency("../goscopedb", "v0.10.0", nil))}},
+			want: "goscopedb/v0.10.0",
+		},
+		{
+			name: "local replacement keeps the dependency version",
+			info: &debug.BuildInfo{Deps: []*debug.Module{dependency("github.com/scopedb/goscopedb", "v0.9.0", dependency("../goscopedb", "", nil))}},
+			want: "goscopedb/v0.9.0",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, clientHeaderValue(tc.info))
+		})
+	}
 }
