@@ -1,0 +1,78 @@
+# Copyright 2024 ScopeDB, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Release (Go SDK)
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-go-sdk
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: Validate release
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Create GitHub Release
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release tag and extract release notes
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+              raise SystemExit(f"Expected a stable release tag vX.Y.Z, got {tag!r}")
+
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading_re = re.compile(rf"^## {re.escape(tag)} \(\d{{4}}-\d{{2}}-\d{{2}}\)$")
+          start = next((i for i, line in enumerate(lines) if heading_re.match(line)), None)
+          if start is None:
+              raise SystemExit(f"Missing dated changelog entry for {tag}")
+
+          section = []
+          for line in lines[start + 1:]:
+              if line.startswith("## "):
+                  break
+              section.append(line)
+
+          notes = "\n".join(section).strip()
+          if not notes:
+              raise SystemExit(f"Empty changelog entry for {tag}")
+
+          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md --verify-tag
