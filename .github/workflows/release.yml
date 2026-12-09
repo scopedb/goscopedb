@@ -26,18 +26,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Create GitHub Release
+  verify:
+    name: Validate release (Ubuntu)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify release tag and extract release notes
+      - name: Verify the release tag
         run: |
           git merge-base --is-ancestor HEAD origin/main
           python3 - <<'PY'
@@ -61,13 +59,12 @@ jobs:
                   break
               section.append(line)
 
-          notes = "\n".join(section).strip()
-          if not notes:
+          if not "\n".join(section).strip():
               raise SystemExit(f"Empty changelog entry for {tag}")
-
-          Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
           PY
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md --verify-tag
+      - uses: jdx/mise-action@v3
+      - name: Check, build, and test the tagged commit
+        run: |
+          mise run check
+          mise run build
+          mise run test:race
