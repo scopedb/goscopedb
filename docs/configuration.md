@@ -34,7 +34,7 @@ Stream method contexts bound admission or waiting; they do not cancel already ac
 
 By default the SDK owns an independent HTTP client and keeps up to 100 idle HTTP/1.1 connections per host. `Client.Close` releases those idle connections. Supply `Config.HTTPClient` to configure HTTP timeouts, proxies, TLS, connection pooling, or redirect policy. A supplied client remains caller-owned and is never closed by the SDK.
 
-Redirects follow the configured HTTP client's policy and happen within one SDK attempt. Append retry settings do not control redirects, and stream retry counters do not count them.
+The SDK-owned default client does not follow redirects, so mutations cannot silently replay across hops. A supplied client's redirect policy is retained and happens within one SDK attempt. Append retry settings do not control redirects, and stream retry counters do not count them.
 
 ## Compression
 
