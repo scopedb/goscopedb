@@ -111,7 +111,9 @@ type Error struct {
 
 // StatementTimeoutDetails holds parsed timeout diagnostics from a terminal statement_timeout failure.
 type StatementTimeoutDetails struct {
-	Timeout   time.Duration
+	Timeout time.Duration
+	// Estimated is the server's adaptive runtime estimate when the timeout
+	// details carry one (`estimated_seconds` in the kernel timeout details).
 	Estimated *time.Duration
 }
 
@@ -134,22 +136,38 @@ func (e *Error) Unwrap() error {
 
 // IsConditionNotMatch reports whether a caller-supplied precondition failed (HTTP 412 precondition_failed).
 func (e *Error) IsConditionNotMatch() bool {
-	return e != nil && (e.HTTPStatus == http.StatusPreconditionFailed || e.Code == "precondition_failed")
+	return e.matchesStatusAndCode(http.StatusPreconditionFailed, "precondition_failed")
 }
 
 // IsConflict reports whether the server reported a state conflict (HTTP 409 conflict).
 func (e *Error) IsConflict() bool {
-	return e != nil && (e.HTTPStatus == http.StatusConflict || e.Code == "conflict")
+	return e.matchesStatusAndCode(http.StatusConflict, "conflict")
+}
+
+// matchesStatusAndCode requires corroboration: when an HTTP status is present
+// the code must agree with it, so a mismatched pair never matches. A
+// status-less error (statement-layer failures) is matched by code alone.
+func (e *Error) matchesStatusAndCode(status int, code string) bool {
+	if e == nil {
+		return false
+	}
+	if e.HTTPStatus != 0 && e.Code != "" {
+		return e.HTTPStatus == status && e.Code == code
+	}
+	if e.HTTPStatus != 0 {
+		return false
+	}
+	return e.Code == code
 }
 
 // IsTransient reports whether the underlying failure condition is transient (advisory).
 // A transient failure on an ambiguous mutation is not automatically safe to replay;
 // check Retryable and AppendDetails/CatalogOutcome before repeating the same call.
 func (e *Error) IsTransient() bool {
-	if e == nil {
+	if e == nil || (e.ServerRetryable != nil && !*e.ServerRetryable) {
 		return false
 	}
-	return e.Retryable || e.HTTPStatus == http.StatusRequestTimeout || e.HTTPStatus == http.StatusTooManyRequests || e.HTTPStatus >= 500 || e.WriteDetails != nil
+	return e.Retryable || e.HTTPStatus == http.StatusRequestTimeout || e.HTTPStatus == http.StatusTooManyRequests || e.HTTPStatus >= 500 || (e.WriteDetails != nil && e.WriteDetails.Reason == WriteErrorReasonTimeout)
 }
 
 // StatementTimeout parses structured timeout diagnostics from a terminal statement_timeout failure.
@@ -171,11 +189,9 @@ func (e *Error) StatementTimeout() (*StatementTimeoutDetails, bool) {
 	}
 	var estimated *time.Duration
 	if raw.EstimatedSeconds != nil {
-		d, ok := positiveDurationSeconds(*raw.EstimatedSeconds)
-		if !ok {
-			return nil, false
+		if d, ok := positiveDurationSeconds(*raw.EstimatedSeconds); ok {
+			estimated = &d
 		}
-		estimated = &d
 	}
 	return &StatementTimeoutDetails{
 		Timeout:   timeout,
@@ -183,13 +199,14 @@ func (e *Error) StatementTimeout() (*StatementTimeoutDetails, bool) {
 	}, true
 }
 
-// DiagnosticAnnotations parses validated UTF-8 byte-span annotations from error details.
+// DiagnosticAnnotations parses UTF-8 byte-span annotations from error details.
+// Returns (nil, false) when annotations are absent or malformed.
 func (e *Error) DiagnosticAnnotations() ([]DiagnosticAnnotation, bool) {
 	if e == nil {
 		return nil, false
 	}
 	rawDetails := e.Details
-	if len(rawDetails) == 0 && e.StatementDetails != nil {
+	if e.StatementDetails != nil && len(e.StatementDetails.Details) > 0 {
 		rawDetails = e.StatementDetails.Details
 	}
 	if len(rawDetails) == 0 {
@@ -207,7 +224,7 @@ func (e *Error) DiagnosticAnnotations() ([]DiagnosticAnnotation, bool) {
 	}
 	annotations := make([]DiagnosticAnnotation, 0, len(raw.Annotations))
 	for _, item := range raw.Annotations {
-		if item.Start == nil || item.End == nil || item.Message == nil || *item.Start < 0 || *item.Start > *item.End {
+		if item.Start == nil || item.End == nil || item.Message == nil || *item.Message == "" || *item.Start < 0 || *item.Start > *item.End {
 			return nil, false
 		}
 		annotations = append(annotations, DiagnosticAnnotation{
@@ -227,7 +244,8 @@ func positiveDurationSeconds(seconds float64) (time.Duration, bool) {
 	if nanos > float64(math.MaxInt64) {
 		return 0, false
 	}
-	return time.Duration(nanos), true
+	duration := time.Duration(nanos)
+	return duration, duration > 0
 }
 
 func newError(kind ErrorKind, message string, cause error) *Error {

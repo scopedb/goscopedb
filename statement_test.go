@@ -768,6 +768,16 @@ func TestErrorTypedViewsAndHelpers(t *testing.T) {
 		malformed := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":-1}`)}}
 		_, ok = malformed.StatementTimeout()
 		require.False(t, ok)
+
+		badEstimate := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":5,"estimated_seconds":-1}`)}}
+		timeout, ok = badEstimate.StatementTimeout()
+		require.True(t, ok)
+		require.Equal(t, 5*time.Second, timeout.Timeout)
+		require.Nil(t, timeout.Estimated)
+
+		zeroTimeout := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":1e-12}`)}}
+		_, ok = zeroTimeout.StatementTimeout()
+		require.False(t, ok)
 	})
 	t.Run("diagnostic annotations and precondition helpers", func(t *testing.T) {
 		syntax := &Error{Details: json.RawMessage(`{"annotations":[{"start":7,"end":11,"message":"unknown"}]}`)}
@@ -780,7 +790,28 @@ func TestErrorTypedViewsAndHelpers(t *testing.T) {
 		require.False(t, ok)
 
 		require.True(t, (&Error{HTTPStatus: 412, Code: "precondition_failed"}).IsConditionNotMatch())
+		require.True(t, (&Error{Code: "precondition_failed"}).IsConditionNotMatch())
+		require.False(t, (&Error{HTTPStatus: 412, Code: "internal_server_error"}).IsConditionNotMatch())
+		require.False(t, (&Error{HTTPStatus: 500, Code: "precondition_failed"}).IsConditionNotMatch())
+		require.False(t, (&Error{HTTPStatus: 412}).IsConditionNotMatch())
 		require.True(t, (&Error{HTTPStatus: 409, Code: "conflict"}).IsConflict())
+		require.False(t, (&Error{HTTPStatus: 409, Code: "precondition_failed"}).IsConflict())
 		require.True(t, (&Error{HTTPStatus: 503}).IsTransient())
+		retryable := false
+		require.False(t, (&Error{HTTPStatus: 429, ServerRetryable: &retryable}).IsTransient())
+		require.False(t, (&Error{WriteDetails: &WriteErrorDetails{Reason: WriteErrorReasonCancelled}}).IsTransient())
+		require.True(t, (&Error{WriteDetails: &WriteErrorDetails{Reason: WriteErrorReasonTimeout}}).IsTransient())
+
+		// Statement details are the authoritative source when present.
+		nested := &Error{
+			Details:          json.RawMessage(`{}`),
+			StatementDetails: &StatementErrorDetails{Code: "bad_request", Details: json.RawMessage(`{"annotations":[{"start":7,"end":11,"message":"unknown"}]}`)},
+		}
+		annotations, ok = nested.DiagnosticAnnotations()
+		require.True(t, ok)
+		require.Equal(t, []DiagnosticAnnotation{{Start: 7, End: 11, Message: "unknown"}}, annotations)
+		emptyMessage := &Error{Details: json.RawMessage(`{"annotations":[{"start":7,"end":11,"message":""}]}`)}
+		_, ok = emptyMessage.DiagnosticAnnotations()
+		require.False(t, ok)
 	})
 }

@@ -47,7 +47,7 @@ func appendSuccess(rows int) *http.Response {
 	return httpResponse(200, fmt.Sprintf(`{"num_rows_inserted":%d}`, rows))
 }
 
-func appendFailure(status int, _ AppendOutcome, retryable bool) *http.Response {
+func appendFailure(status int, retryable bool) *http.Response {
 	return httpResponse(status, fmt.Sprintf(`{"error":{"code":"append_failed","message":"append failed","retryable":%t,"details":{"reason":"invalid integer"}}}`, retryable))
 }
 
@@ -145,7 +145,7 @@ func TestAppendStreamFlushAccountsOnlyItsPrefix(t *testing.T) {
 					calls++
 					<-release
 					if mode == "stop on failure" {
-						return appendFailure(422, AppendOutcomeFailed, false), nil
+						return appendFailure(422, false), nil
 					}
 					return appendSuccess(1), nil
 				})
@@ -198,7 +198,7 @@ func TestAppendStreamFailurePoliciesAndDiagnosticOwnership(t *testing.T) {
 					<-release
 					calls++
 					if calls == 1 {
-						return appendFailure(422, AppendOutcomeFailed, false), nil
+						return appendFailure(422, false), nil
 					}
 					return appendSuccess(1), nil
 				})
@@ -243,10 +243,10 @@ func TestAppendStreamConcurrencyAndShutdownSettlement(t *testing.T) {
 			}
 			if strings.Contains(string(body), `"id":0`) {
 				<-rejected
-				return appendFailure(422, AppendOutcomeFailed, false), nil
+				return appendFailure(422, false), nil
 			}
 			<-unknown
-			return appendFailure(503, AppendOutcomeAmbiguous, true), nil
+			return appendFailure(503, true), nil
 		})
 		for id := range 3 {
 			require.NoError(t, stream.Send(t.Context(), map[string]int{"id": id}))

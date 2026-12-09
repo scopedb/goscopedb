@@ -125,6 +125,7 @@ func TestCatalogMutationOutcome(t *testing.T) {
 	}{
 		{"version conflict", 412, `{"error":{"code":"precondition_failed","message":"stale"}}`, false, false, "precondition_failed", CatalogMutationRejected, false},
 		{"rate limited", 429, `{"error":{"code":"too_many_requests","message":"busy"}}`, false, false, "too_many_requests", CatalogMutationRejected, true},
+		{"rate limited vetoed", 429, `{"error":{"code":"too_many_requests","message":"busy","retryable":false}}`, false, false, "too_many_requests", CatalogMutationRejected, false},
 		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"missing credentials"}}`, false, false, "unauthorized", CatalogMutationRejected, false},
 		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, false, false, "forbidden", CatalogMutationRejected, false},
 		{"empty error code", 412, `{"error":{"code":"","message":"stale"}}`, false, false, "", CatalogMutationUnknown, false},

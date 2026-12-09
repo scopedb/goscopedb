@@ -58,14 +58,14 @@ func TestAppendStreamRetryRequiresSafeRejectionOrReplayOptIn(t *testing.T) {
 					calls++
 					if calls > 1 {
 						if tc.permanentSecond {
-							return appendFailure(422, AppendOutcomeFailed, false), nil
+							return appendFailure(422, false), nil
 						}
 						if tc.status == 429 {
 							assert.GreaterOrEqual(t, time.Since(started), time.Second)
 						}
 						return appendSuccess(1), nil
 					}
-					resp := appendFailure(tc.status, tc.state, true)
+					resp := appendFailure(tc.status, true)
 					if tc.status == 429 {
 						resp.Header.Set("Retry-After", time.Now().Add(time.Second).UTC().Format(http.TimeFormat))
 					}
@@ -101,7 +101,7 @@ func TestAppendStreamRetryCountIsBounded(t *testing.T) {
 		calls := 0
 		stream := newTestAppendStream(t, AppendStreamOptions{Retry: &AppendRetryOptions{MaxRetries: 2, RetryAmbiguous: true}}, func(*http.Request) (*http.Response, error) {
 			calls++
-			return appendFailure(503, AppendOutcomeAmbiguous, true), nil
+			return appendFailure(503, true), nil
 		})
 		require.NoError(t, stream.Send(t.Context(), map[string]int{"id": 1}))
 		report, err := stream.Shutdown(t.Context())
@@ -126,7 +126,7 @@ func TestAppendStreamDeliveryBudgetBoundsAttemptsAndBackoff(t *testing.T) {
 						<-r.Context().Done()
 						return nil, r.Context().Err()
 					}
-					resp := appendFailure(429, AppendOutcomeFailed, true)
+					resp := appendFailure(429, true)
 					resp.Header.Set("Retry-After", "3600")
 					return resp, nil
 				})
@@ -156,11 +156,11 @@ func TestAppendStreamFailureInterruptsOtherRetryWaits(t *testing.T) {
 		}, func(*http.Request) (*http.Response, error) {
 			calls++
 			if calls == 1 {
-				resp := appendFailure(429, AppendOutcomeFailed, true)
+				resp := appendFailure(429, true)
 				resp.Header.Set("Retry-After", "3600")
 				return resp, nil
 			}
-			return appendFailure(422, AppendOutcomeFailed, false), nil
+			return appendFailure(422, false), nil
 		})
 		require.NoError(t, stream.Send(t.Context(), map[string]int{"id": 1}))
 		synctest.Wait()
