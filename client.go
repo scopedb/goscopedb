@@ -72,7 +72,12 @@ func NewClient(config Config) (*Client, error) {
 	standardClient := config.HTTPClient
 	owned := false
 	if standardClient == nil {
-		standardClient = &http.Client{Transport: newDefaultTransport()}
+		standardClient = &http.Client{
+			Transport: newDefaultTransport(),
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 		owned = true
 	}
 	var authorization string

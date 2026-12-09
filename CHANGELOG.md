@@ -4,6 +4,27 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails.RowErrors`, `AppendErrorDetails.RowErrorsTruncated`, `AppendLastFailure.RowErrors`, and `AppendLastFailure.RowErrorsTruncated`. Inspect `Error.Code`, `Error.Message`, and `Error.Details` instead. See [Upgrade from 0.10 to 0.11](docs/migration-0.11.md#require-the-modern-error-envelope).
+* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex.UnmarshalJSON`; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns. See [Upgrade from 0.10 to 0.11](docs/migration-0.11.md#remove-the-log-analyzer-shorthand).
+* Remove legacy full-snapshot decoding from `StatementHandle.Cancel(ctx)`; call `Refresh(ctx)` or `Wait(ctx)` after `Cancel(ctx)` to fetch full terminal details. See [Upgrade from 0.10 to 0.11](docs/migration-0.11.md#handle-the-slim-cancel-result).
+* Disable automatic HTTP redirect following on SDK-owned `http.Client` instances so mutations cannot silently replay across hops. See [Upgrade from 0.10 to 0.11](docs/migration-0.11.md#supply-your-own-redirect-policy-when-needed).
+
+### New Features
+
+* Add defensively validated optional error helpers `Error.StatementTimeout()` (`StatementTimeoutDetails`), `Error.DiagnosticAnnotations()` (`DiagnosticAnnotation`), `Error.IsConditionNotMatch()`, `Error.IsConflict()`, and advisory `Error.IsTransient()`.
+
+### Bug Fixes
+
+* Mark validated HTTP `429` catalog mutation errors as `Retryable` (unless vetoed by `retryable: false`).
+* Accept modern `401 unauthorized` and `403 forbidden` HTTP error responses instead of classifying `unauthorized` as an invalid error envelope.
+
+### Improvements
+
+* Add `StatementErrorCodeForbidden` (`"forbidden"`) for statement authorization failures.
+* Send bodyless `POST` requests on statement cancellation and stop sending the legacy `X-ScopeDB-Uncompressed-Content-Length` header.
+
 ## v0.10.0 (2026-12-09)
 
 ### Breaking Changes

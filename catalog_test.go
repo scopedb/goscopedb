@@ -121,15 +121,21 @@ func TestCatalogMutationOutcome(t *testing.T) {
 		dryRun    bool
 		code      string
 		outcome   CatalogMutationOutcome
+		retryable bool
 	}{
-		{"version conflict", 412, `{"code":"precondition_failed","message":"stale"}`, false, false, "precondition_failed", CatalogMutationRejected},
-		{"empty error code", 412, `{"error":{"code":"","message":"stale"}}`, false, false, "", CatalogMutationUnknown},
-		{"mismatched error code", 412, `{"error":{"code":"internal_server_error","message":"stale"}}`, false, false, "internal_server_error", CatalogMutationUnknown},
-		{"missing error message", 412, `{"code":"precondition_failed"}`, false, false, "precondition_failed", CatalogMutationUnknown},
-		{"gateway", 502, "response lost", false, false, "", CatalogMutationUnknown},
-		{"truncated acknowledgement", 200, "", true, false, "", CatalogMutationUnknown},
-		{"missing acknowledgement", 200, `{}`, false, false, "", CatalogMutationUnknown},
-		{"truncated preview", 200, "", true, true, "", ""},
+		{"version conflict", 412, `{"error":{"code":"precondition_failed","message":"stale"}}`, false, false, "precondition_failed", CatalogMutationRejected, false},
+		{"rate limited", 429, `{"error":{"code":"too_many_requests","message":"busy"}}`, false, false, "too_many_requests", CatalogMutationRejected, true},
+		{"rate limited vetoed", 429, `{"error":{"code":"too_many_requests","message":"busy","retryable":false}}`, false, false, "too_many_requests", CatalogMutationRejected, false},
+		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"missing credentials"}}`, false, false, "unauthorized", CatalogMutationRejected, false},
+		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, false, false, "forbidden", CatalogMutationRejected, false},
+		{"empty error code", 412, `{"error":{"code":"","message":"stale"}}`, false, false, "", CatalogMutationUnknown, false},
+		{"mismatched error code", 412, `{"error":{"code":"internal_server_error","message":"stale"}}`, false, false, "internal_server_error", CatalogMutationUnknown, false},
+		{"missing error message", 412, `{"error":{"code":"precondition_failed"}}`, false, false, "precondition_failed", CatalogMutationUnknown, false},
+		{"legacy unwrapped error", 412, `{"code":"precondition_failed","message":"stale"}`, false, false, "", CatalogMutationUnknown, false},
+		{"gateway", 502, "response lost", false, false, "", CatalogMutationUnknown, false},
+		{"truncated acknowledgement", 200, "", true, false, "", CatalogMutationUnknown, false},
+		{"missing acknowledgement", 200, `{}`, false, false, "", CatalogMutationUnknown, false},
+		{"truncated preview", 200, "", true, true, "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
@@ -144,7 +150,7 @@ func TestCatalogMutationOutcome(t *testing.T) {
 			failure := requireError(t, err)
 			require.Equal(t, tc.code, failure.Code)
 			require.Equal(t, tc.outcome, failure.CatalogOutcome)
-			require.False(t, failure.Retryable)
+			require.Equal(t, tc.retryable, failure.Retryable)
 			require.Equal(t, "catalog-request", failure.RequestID)
 			if tc.readError {
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
@@ -210,7 +216,6 @@ func TestCatalogSearchAnalyzerRoundTrip(t *testing.T) {
 		{"omitted", "", nil},
 		{"null", `,"analyzer":null`, nil},
 		{"default", `,"analyzer":{}`, nil},
-		{"legacy", `,"analyzer":"log"`, nil},
 		{"disabled", `,"analyzer":{"patterns":[]}`, &CatalogSearchAnalyzer{Patterns: []string{}}},
 		{"custom", `,"analyzer":{"patterns":["[A-Za-z0-9_]+","req-[0-9]+"]}`, &CatalogSearchAnalyzer{Patterns: []string{"[A-Za-z0-9_]+", "req-[0-9]+"}}},
 	} {
@@ -244,7 +249,7 @@ func TestCatalogSearchAnalyzerRoundTrip(t *testing.T) {
 
 func TestCatalogRejectsUnsupportedSearchIndexes(t *testing.T) {
 	for _, field := range []string{
-		`"future":1`, `"analyzer":"custom"`, `"analyzer":123`, `"analyzer":[]`, `"analyzer":true`,
+		`"future":1`, `"analyzer":"log"`, `"analyzer":"custom"`, `"analyzer":123`, `"analyzer":[]`, `"analyzer":true`,
 		`"analyzer":{"patterns":[],"future":1}`, `"analyzer":{"future":1}`, `"analyzer":{"patterns":null}`,
 		`"analyzer":{"patterns":["a",null]}`, `"analyzer":{"patterns":[1]}`,
 	} {

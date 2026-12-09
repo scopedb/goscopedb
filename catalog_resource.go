@@ -198,6 +198,9 @@ func (c *Client) catalogRequest(ctx context.Context, method string, resource []s
 			failure.CatalogOutcome = CatalogMutationUnknown
 			if payload.valid && resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
 				failure.CatalogOutcome = CatalogMutationRejected
+				if resp.StatusCode == http.StatusTooManyRequests && (failure.ServerRetryable == nil || *failure.ServerRetryable) {
+					failure.Retryable = true
+				}
 			}
 		}
 		return nil, nil, c.redactError(failure)

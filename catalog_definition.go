@@ -71,7 +71,7 @@ type CatalogColumnIndex struct {
 	Analyzer *CatalogSearchAnalyzer `json:"analyzer,omitempty"`
 }
 
-// UnmarshalJSON decodes a column index and accepts the "log" analyzer shorthand.
+// UnmarshalJSON decodes a column index.
 func (index *CatalogColumnIndex) UnmarshalJSON(data []byte) error {
 	var wire struct {
 		Type     string           `json:"type"`
@@ -85,15 +85,7 @@ func (index *CatalogColumnIndex) UnmarshalJSON(data []byte) error {
 	var analyzer *CatalogSearchAnalyzer
 	if wire.Analyzer != nil {
 		raw := bytes.TrimSpace(*wire.Analyzer)
-		if len(raw) > 0 && raw[0] == '"' {
-			var name string
-			if err := json.Unmarshal(raw, &name); err != nil {
-				return err
-			}
-			if name != "log" {
-				return fmt.Errorf("unknown search analyzer %q", name)
-			}
-		} else {
+		if !bytes.Equal(raw, []byte("null")) {
 			var err error
 			analyzer, err = decodeSearchAnalyzer(raw, true)
 			if err != nil {

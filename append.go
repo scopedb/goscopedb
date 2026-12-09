@@ -59,19 +59,9 @@ type appendRowsResponse struct {
 	NumRowsInserted *int64          `json:"num_rows_inserted"`
 }
 
-// AppendRowError preserves optional legacy per-row diagnostics. Modern errors
-// describe the whole request; do not parse messages to infer row outcomes.
-type AppendRowError struct {
-	RowIndex uint64 `json:"row_index"`
-	Column   string `json:"column"`
-	Message  string `json:"message"`
-}
-
 // AppendErrorDetails contains the structured outcome of a failed append.
 type AppendErrorDetails struct {
-	Status             AppendOutcome    `json:"status"`
-	RowErrors          []AppendRowError `json:"row_errors"`
-	RowErrorsTruncated bool             `json:"row_errors_truncated"`
+	Status AppendOutcome `json:"status"`
 }
 
 func (c *Client) appendNDJSON(
@@ -244,22 +234,16 @@ func countAppendRows(ndjson []byte) int {
 
 func appendDefiniteFailure(message string) *Error {
 	return &Error{
-		Kind:    ErrorKindAppendRowsFailed,
-		Message: message,
-		AppendDetails: &AppendErrorDetails{
-			Status:    AppendOutcomeFailed,
-			RowErrors: []AppendRowError{},
-		},
+		Kind:          ErrorKindAppendRowsFailed,
+		Message:       message,
+		AppendDetails: &AppendErrorDetails{Status: AppendOutcomeFailed},
 	}
 }
 
 func appendAmbiguousError(message string, cause error, resp *http.Response) *Error {
 	err := newResponseError(resp, ErrorKindAppendRowsFailed, message, cause)
 	err.Retryable = false
-	err.AppendDetails = &AppendErrorDetails{
-		Status:    AppendOutcomeAmbiguous,
-		RowErrors: []AppendRowError{},
-	}
+	err.AppendDetails = &AppendErrorDetails{Status: AppendOutcomeAmbiguous}
 	err.WriteDetails = writeErrorDetails(cause)
 	return err
 }
@@ -267,23 +251,12 @@ func appendAmbiguousError(message string, cause error, resp *http.Response) *Err
 // decodeAppendError keeps certainty separate from status-based retry hints.
 func decodeAppendError(resp *http.Response, body []byte) *Error {
 	failure, payload := decodeResponseError(resp, body, ErrorKindAppendRowsFailed)
-	failure.AppendDetails = &AppendErrorDetails{Status: AppendOutcomeAmbiguous, RowErrors: []AppendRowError{}}
-	if payload.valid && !payload.modern {
-		var details AppendErrorDetails
-		if json.Unmarshal(payload.Details, &details) == nil &&
-			(details.Status == AppendOutcomeFailed || details.Status == AppendOutcomeAmbiguous) {
-			if details.RowErrors == nil {
-				details.RowErrors = []AppendRowError{}
-			}
-			failure.AppendDetails = &details
-		}
+	status := AppendOutcomeAmbiguous
+	if payload.valid && resp.StatusCode < 500 {
+		status = AppendOutcomeFailed
 	}
-	if payload.valid && resp.StatusCode < 500 && (payload.modern || failure.AppendDetails.Status == AppendOutcomeFailed) {
-		failure.AppendDetails.Status = AppendOutcomeFailed
-	} else {
-		failure.AppendDetails.Status = AppendOutcomeAmbiguous
-	}
-	failure.Retryable = payload.valid && failure.AppendDetails.Status == AppendOutcomeFailed &&
+	failure.AppendDetails = &AppendErrorDetails{Status: status}
+	failure.Retryable = payload.valid && status == AppendOutcomeFailed &&
 		resp.StatusCode == http.StatusTooManyRequests && (payload.Retryable == nil || *payload.Retryable)
 	return failure
 }

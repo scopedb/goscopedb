@@ -20,7 +20,7 @@ Each nonblank line must be a JSON object keyed by destination column name. `Send
 | `array`     | JSON array                                              | A slice or array; elements may have different JSON types.                                                                                                                 |
 | `any`       | Any JSON value                                          | Numbers, booleans, strings, arrays, and objects retain their JSON kinds. A timestamp-looking string remains a string.                                                     |
 
-Missing ordinary columns and explicit `null` become SQL NULL; nested nulls remain JSON nulls. Omit computed columns. Unknown fields, duplicate object keys, and type mismatches reject the entire request. Other requests in the stream may already have committed. Modern errors describe the whole request; `RowErrors` and `RowErrorsTruncated` preserve optional legacy diagnostics only. Do not infer row outcomes from message text.
+Missing ordinary columns and explicit `null` become SQL NULL; nested nulls remain JSON nulls. Omit computed columns. Unknown fields, duplicate object keys, and type mismatches reject the entire request. Other requests in the stream may already have committed. Errors describe the whole request; do not infer row outcomes from message text.
 
 ScopeDB parses all NDJSON integer tokens as signed 64-bit integers, including values inside objects and arrays. `encoding/json` preserves integer-valued Go types without a floating-point conversion, but values above `9223372036854775807` remain invalid input. Avoid a numeric field's `json:",string"` option for integer columns. An integer-valued Go float may encode without a decimal point; for floats beyond the signed integer range, supply an explicit floating-point JSON token with `json.RawMessage`, such as `1e20`. NaN and infinities fail local JSON encoding.
 
@@ -54,7 +54,7 @@ A successful Append requires HTTP 200 and a valid `num_rows_inserted` matching t
 | Missing, malformed, truncated, or inconsistent response       | `AppendOutcomeAmbiguous` | No, including HTTP 429.                                |
 | Temporary connection failure proven to precede dispatch       | `AppendOutcomeFailed`    | Yes; cancellation and certificate errors are excluded. |
 
-Known error codes must agree with their HTTP status. Unknown codes are preserved and follow the status guarantee when the response is otherwise valid. Optional legacy rejection details cannot make a 5xx response definite. An ambiguous outcome means rows may already have committed or may still commit later.
+Known error codes must agree with their HTTP status. Unknown codes are preserved and follow the status guarantee when the response is otherwise valid. Only a valid modern envelope establishes a definite outcome; legacy or malformed details never do. An ambiguous outcome means rows may already have committed or may still commit later.
 
 Streams default to eight retries and a five-minute delivery budget per dispatched batch. Backoff starts at 100 ms, grows to 5 seconds, and includes jitter. `Retry-After` is a minimum delay even when it exceeds `MaxBackoff`; the delivery budget still bounds the wait. `Retry: &scopedb.AppendRetryOptions{MaxRetries: 0}` disables SDK retries. Direct `AppendNDJSON` makes one SDK attempt.
 

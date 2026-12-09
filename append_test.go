@@ -75,8 +75,11 @@ func TestAppendFailureClassification(t *testing.T) {
 		state     AppendOutcome
 		retryable bool
 	}{
-		{"schema rejection", 422, `{"code":"invalid_schema","message":"invalid integer","details":{"status":"rejected","row_errors":[{"row_index":0,"column":"id","message":"expected int"}]}}`, false, AppendOutcomeFailed, false},
-		{"explicit unknown", 503, `{"retryable":true,"details":{"status":"unknown"}}`, false, AppendOutcomeAmbiguous, false},
+		{"schema rejection", 400, `{"error":{"code":"bad_request","message":"invalid integer","details":{"reason":"schema"}}}`, false, AppendOutcomeFailed, false},
+		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"missing credentials"}}`, false, AppendOutcomeFailed, false},
+		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, false, AppendOutcomeFailed, false},
+		{"explicit unknown", 503, `{"error":{"code":"service_unavailable","message":"unavailable","retryable":true}}`, false, AppendOutcomeAmbiguous, false},
+		{"legacy unwrapped envelope", 400, `{"code":"bad_request","message":"bad"}`, false, AppendOutcomeAmbiguous, false},
 		{"rate limit without details", 429, "too many requests", false, AppendOutcomeAmbiguous, false},
 		{"interrupted rejection", 401, "", true, AppendOutcomeAmbiguous, false},
 	} {
@@ -101,8 +104,8 @@ func TestAppendFailureClassification(t *testing.T) {
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 			}
 			if tc.name == "schema rejection" {
-				require.Equal(t, "invalid_schema", failure.Code)
-				require.Equal(t, []AppendRowError{{RowIndex: 0, Column: "id", Message: "expected int"}}, failure.AppendDetails.RowErrors)
+				require.Equal(t, "bad_request", failure.Code)
+				require.JSONEq(t, `{"reason":"schema"}`, string(failure.Details))
 			}
 		})
 	}

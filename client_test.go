@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +57,7 @@ func TestClientWireRequests(t *testing.T) {
 				}
 				if strings.HasSuffix(r.URL.Path, "/statements") {
 					assert.Equal(t, "/proxy/v1/statements", r.URL.Path)
-					assert.Equal(t, strconv.Itoa(len(body)), r.Header.Get("X-ScopeDB-Uncompressed-Content-Length"))
+					assert.Empty(t, r.Header.Get("X-ScopeDB-Uncompressed-Content-Length"))
 					assert.Equal(t, "", r.URL.RawQuery)
 					assert.JSONEq(t, `{"statement":"SELECT 42","format":"json"}`, string(body))
 					_, _ = w.Write([]byte(statementJSON(id, "finished", finishedResult)))
@@ -66,7 +65,7 @@ func TestClientWireRequests(t *testing.T) {
 					assert.Equal(t, "/proxy/v1/catalog/databases/db%2Farchive/schemas/public/tables/events%3F%23%2Fraw/ingest", r.URL.EscapedPath())
 					assert.Equal(t, "application/x-ndjson", r.Header.Get("Content-Type"))
 					assert.Equal(t, "{}\n\n  \n{}", string(body))
-					_, _ = w.Write([]byte(`{"status":"committed","num_rows_inserted":2}`))
+					_, _ = w.Write([]byte(`{"num_rows_inserted":2}`))
 				}
 			}))
 			t.Cleanup(server.Close)
@@ -141,7 +140,7 @@ func TestClientRedirectPolicyAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(owned.Close)
 	_, err = owned.Table("events").AppendNDJSON(t.Context(), []byte(`{}`))
-	require.NoError(t, err)
+	require.Equal(t, http.StatusTemporaryRedirect, requireError(t, err).HTTPStatus)
 
 	transport := &trackedTransport{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	t.Cleanup(transport.Transport.CloseIdleConnections)
