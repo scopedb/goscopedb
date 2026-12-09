@@ -26,8 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Dated blocks up to and including this version predate the structural
-// rules and stay exempt; Unreleased and every newer dated block are checked.
+// Dated blocks up to and including this version predate the structural rules and stay exempt;
+// Unreleased and every newer dated block are checked.
 var changelogHistoricalCutoff = [3]int{0, 6, 2}
 
 var changelogSectionOrder = []string{"Breaking Changes", "New Features", "Bug Fixes", "Improvements"}
@@ -183,7 +183,8 @@ func checkChangelogLinks(body, root, selfContent string, definitions map[string]
 			}
 			continue
 		}
-		if filepath.IsAbs(path) || path == ".." || strings.HasPrefix(path, "../") {
+		cleaned := filepath.Clean(filepath.FromSlash(path))
+		if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 			violations = append(violations, "CHANGELOG.md: broken relative link `"+dest+"`")
 			continue
 		}
@@ -245,7 +246,8 @@ func visibleChangelogLines(text string) []string {
 	var lines []string
 	var fenceChar byte
 	fenceLen := 0
-	for _, line := range strings.Split(text, "\n") {
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
 		if fenceChar == 0 {
 			if ch, length, _ := changelogFenceRun(strings.TrimLeft(line, " \t")); ch != 0 && length >= 3 {
 				fenceChar = ch
@@ -329,6 +331,7 @@ func stripChangelogInlineCode(line string) string {
 		marker := strings.Repeat("`", run)
 		end := strings.Index(rest[start+run:], marker)
 		if end < 0 {
+			out.WriteString(rest[start+run:])
 			break
 		}
 		rest = rest[start+run+end+run:]
@@ -484,6 +487,18 @@ func TestChangelogEndOfFileReferenceDefinitions(t *testing.T) {
 	broken := "## Unreleased\n\n### Bug Fixes\n\n* See [missing guide][migration-9.9].\n\n## v0.11.0 (2026-01-01)\n\n### Bug Fixes\n\n* Fix.\n\n[migration-9.9]: docs/migration-9.9.md\n"
 	root = writeChangelogFixture(t, broken, nil)
 	require.Contains(t, strings.Join(checkChangelog(broken, root), "\n"), "broken relative link")
+}
+
+func TestChangelogTraversalLinkReported(t *testing.T) {
+	changelog := "## Unreleased\n\n### Bug Fixes\n\n* See [outside](docs/../../CHANGELOG.md).\n"
+	root := writeChangelogFixture(t, changelog, nil)
+	require.Contains(t, strings.Join(checkChangelog(changelog, root), "\n"), "broken relative link")
+}
+
+func TestChangelogUnclosedBacktickKeepsRestOfLine(t *testing.T) {
+	changelog := "## Unreleased\n\n### Bug Fixes\n\n* Sample `unclosed code and [missing](docs/migration-9.9.md).\n"
+	root := writeChangelogFixture(t, changelog, nil)
+	require.Contains(t, strings.Join(checkChangelog(changelog, root), "\n"), "broken relative link")
 }
 
 func TestChangelogMisplacedUnreleased(t *testing.T) {
