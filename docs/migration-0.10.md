@@ -51,3 +51,28 @@ id, err := uuid.Parse(kernelID)
 This split is only informational: pass the complete identifier from `handle.ID()` or `Error.StatementID` back to the SDK. A restricted key presents only its own statements, so an identifier accepted by `Client.StatementHandle` always belongs to the key that created it.
 
 See [statement recovery](errors.md#statements) for submission and polling contracts.
+
+## Statement cancellation and chunked results
+
+`StatementHandle.Cancel(ctx)` now returns `*StatementCancelResult` with `ID` and terminal `Status` instead of `*StatementSnapshot`. Call `Wait(ctx)` or `Refresh(ctx)` when cancellation races with completion or failure and you need the full `ResultSet` or `StatementErrorDetails`.
+
+| In v0.9                                                | In v0.10                                                                                                   |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `Cancel(ctx)` returns `*StatementSnapshot`             | `*StatementCancelResult` (`ID`, `Status`); use `Wait(ctx)` or `Refresh(ctx)` for `ResultSet` or `Error`    |
+| `Submit(ctx)` always caches `Snapshot()` on completion | `Snapshot()` remains `nil` for chunked result manifests until `Refresh(ctx)` or `Wait(ctx)` fetches chunks |
+
+```go
+cancel, err := handle.Cancel(cancelCtx)
+if err != nil {
+	return err
+}
+if cancel.Status != scopedb.StatementStatusCancelled {
+	result, err := handle.Wait(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result.TotalRows)
+}
+```
+
+When a submitted statement finishes with a chunked result manifest, `StatementHandle.Snapshot()` remains `nil` until `Refresh(ctx)` or `Wait(ctx)` fetches the result chunks. `Statement.Execute(ctx)` and `Client.Query(ctx, scopeql)` hydrate chunked results automatically before returning.

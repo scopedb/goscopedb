@@ -4,13 +4,17 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+## v0.10.0 (2026-12-09)
+
 ### Breaking Changes
 
+* Change `StatementHandle.Cancel(ctx)` to return `(*StatementCancelResult, error)` (`ID` and terminal `Status`) instead of `(*StatementSnapshot, error)`, and leave `StatementHandle.Snapshot()` nil after `Submit` when the server returns a chunked result manifest until `Refresh(ctx)` or `Wait(ctx)` fetches the chunks. Call `Wait(ctx)` or `Refresh(ctx)` after `Cancel(ctx)` when you need the full `ResultSet` or `StatementErrorDetails`. See [Upgrade from 0.9 to 0.10](docs/migration-0.10.md#statement-cancellation-and-chunked-results).
 * Change statement identifiers from `uuid.UUID` to `string` in `StatementSnapshot.ID`, `StatementHandle.ID()`, `Client.StatementHandle(id)`, and `Error.StatementID`. Restricted API keys identify statements as `<statement-uuid>.<ownership-tag>`, which are not UUIDs; treat the identifier as an opaque server token and pass it back unchanged. See [Upgrade from 0.9 to 0.10](docs/migration-0.10.md#opaque-statement-identifiers).
 
 ### New Features
 
 * Add `Table.Stats(ctx)` to read a table's row count and compressed and uncompressed storage sizes in bytes.
+* Support ScopeDB chunked statement result delivery in `StatementHandle.Refresh(ctx)` and `StatementHandle.Wait(ctx)` (`delivery: "chunked"`), fetching result chunks transparently when hydrating terminal results.
 
 ### Improvements
 
