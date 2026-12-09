@@ -54,7 +54,7 @@ A successful Append requires HTTP 200 and a valid `num_rows_inserted` matching t
 | Missing, malformed, truncated, or inconsistent response       | `AppendOutcomeAmbiguous` | No, including HTTP 429.                                |
 | Temporary connection failure proven to precede dispatch       | `AppendOutcomeFailed`    | Yes; cancellation and certificate errors are excluded. |
 
-Known error codes must agree with their HTTP status. Unknown codes are preserved and follow the status guarantee when the response is otherwise valid. Optional legacy rejection details cannot make a 5xx response definite. An ambiguous outcome means rows may already have committed or may still commit later.
+Known error codes must agree with their HTTP status. Unknown codes are preserved and follow the status guarantee when the response is otherwise valid. Only a valid modern envelope establishes a definite outcome; legacy or malformed details never do. An ambiguous outcome means rows may already have committed or may still commit later.
 
 Streams default to eight retries and a five-minute delivery budget per dispatched batch. Backoff starts at 100 ms, grows to 5 seconds, and includes jitter. `Retry-After` is a minimum delay even when it exceeds `MaxBackoff`; the delivery budget still bounds the wait. `Retry: &scopedb.AppendRetryOptions{MaxRetries: 0}` disables SDK retries. Direct `AppendNDJSON` makes one SDK attempt.
 
