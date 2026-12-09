@@ -176,21 +176,29 @@ func (e *Error) StatementTimeout() (*StatementTimeoutDetails, bool) {
 	if e == nil || e.StatementDetails == nil || e.StatementDetails.Code != StatementErrorCodeTimeout || len(e.StatementDetails.Details) == 0 {
 		return nil, false
 	}
-	var raw struct {
-		TimeoutSeconds   *float64 `json:"timeout_seconds"`
-		EstimatedSeconds *float64 `json:"estimated_seconds"`
-	}
-	if err := json.Unmarshal(e.StatementDetails.Details, &raw); err != nil || raw.TimeoutSeconds == nil {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(e.StatementDetails.Details, &raw); err != nil {
 		return nil, false
 	}
-	timeout, ok := positiveDurationSeconds(*raw.TimeoutSeconds)
+	timeoutRaw, present := raw["timeout_seconds"]
+	if !present {
+		return nil, false
+	}
+	var timeoutSeconds float64
+	if err := json.Unmarshal(timeoutRaw, &timeoutSeconds); err != nil {
+		return nil, false
+	}
+	timeout, ok := positiveDurationSeconds(timeoutSeconds)
 	if !ok {
 		return nil, false
 	}
 	var estimated *time.Duration
-	if raw.EstimatedSeconds != nil {
-		if d, ok := positiveDurationSeconds(*raw.EstimatedSeconds); ok {
-			estimated = &d
+	if estimatedRaw, present := raw["estimated_seconds"]; present {
+		var estimatedSeconds float64
+		if err := json.Unmarshal(estimatedRaw, &estimatedSeconds); err == nil {
+			if d, ok := positiveDurationSeconds(estimatedSeconds); ok {
+				estimated = &d
+			}
 		}
 	}
 	return &StatementTimeoutDetails{

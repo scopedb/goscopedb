@@ -769,7 +769,7 @@ func TestErrorTypedViewsAndHelpers(t *testing.T) {
 		_, ok = malformed.StatementTimeout()
 		require.False(t, ok)
 
-		badEstimate := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":5,"estimated_seconds":-1}`)}}
+		badEstimate := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":5,"estimated_seconds":"120"}`)}}
 		timeout, ok = badEstimate.StatementTimeout()
 		require.True(t, ok)
 		require.Equal(t, 5*time.Second, timeout.Timeout)

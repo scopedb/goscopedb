@@ -32,16 +32,15 @@ func TestAppendStreamRetryRequiresSafeRejectionOrReplayOptIn(t *testing.T) {
 	for _, tc := range []struct {
 		name                               string
 		status                             int
-		state                              AppendOutcome
 		replay, readError, permanentSecond bool
 		calls                              int
 		outcome                            AppendDeliveryOutcome
 	}{
-		{"rate limit", 429, AppendOutcomeFailed, false, false, false, 2, AppendDeliverySucceeded},
-		{"unknown default", 503, AppendOutcomeAmbiguous, false, false, false, 1, AppendDeliveryAmbiguous},
-		{"replay opt in", 503, AppendOutcomeAmbiguous, true, false, false, 2, AppendDeliverySucceeded},
-		{"unknown then rejected", 503, AppendOutcomeAmbiguous, true, false, true, 2, AppendDeliveryAmbiguous},
-		{"interrupted authentication response", 401, AppendOutcomeAmbiguous, true, true, false, 1, AppendDeliveryAmbiguous},
+		{"rate limit", 429, false, false, false, 2, AppendDeliverySucceeded},
+		{"unknown default", 503, false, false, false, 1, AppendDeliveryAmbiguous},
+		{"replay opt in", 503, true, false, false, 2, AppendDeliverySucceeded},
+		{"unknown then rejected", 503, true, false, true, 2, AppendDeliveryAmbiguous},
+		{"interrupted authentication response", 401, true, true, false, 1, AppendDeliveryAmbiguous},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
