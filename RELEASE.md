@@ -21,7 +21,7 @@ git tag -a "$release_version" "$release_commit" -m "Release $release_version for
 git push origin "$release_version"
 ```
 
-Create the GitHub release for that tag using the matching changelog section as its notes. Never move a published version tag; corrections require another version.
+Pushing the tag triggers [the release workflow](.github/workflows/release.yml), which verifies that the tagged commit is on `main` and has a matching dated section in [CHANGELOG.md](CHANGELOG.md), and creates the GitHub release using that changelog section as its notes. Never move a published version tag; corrections require another version.
 
 ## Verify availability
 
