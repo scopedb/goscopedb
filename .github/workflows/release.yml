@@ -33,7 +33,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify the release tag
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+              raise SystemExit(f"Expected a stable release tag vX.Y.Z, got {tag!r}")
+
+          lines = Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading_re = re.compile(rf"^## {re.escape(tag)} \(\d{{4}}-\d{{2}}-\d{{2}}\)$")
+          start = next((i for i, line in enumerate(lines) if heading_re.match(line)), None)
+          if start is None:
+              raise SystemExit(f"Missing dated changelog entry for {tag}")
+
+          section = []
+          for line in lines[start + 1:]:
+              if line.startswith("## "):
+                  break
+              section.append(line)
+
+          if not "\n".join(section).strip():
+              raise SystemExit(f"Empty changelog entry for {tag}")
+          PY
       - uses: jdx/mise-action@v3
       - name: Check, build, and test the tagged commit
         run: |
