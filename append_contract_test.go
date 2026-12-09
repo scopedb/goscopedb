@@ -34,6 +34,10 @@ func TestAppendModernContract(t *testing.T) {
 		testStream bool
 	}{
 		{"rate limit", 429, `{"error":{"code":"too_many_requests","message":"busy"}}`, AppendOutcomeFailed, true, true},
+		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"invalid key"}}`, AppendOutcomeFailed, false, false},
+		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, AppendOutcomeFailed, false, false},
+		{"mismatched unauthorized", 403, `{"error":{"code":"unauthorized","message":"wrong status"}}`, AppendOutcomeAmbiguous, false, false},
+		{"mismatched forbidden", 401, `{"error":{"code":"forbidden","message":"wrong status"}}`, AppendOutcomeAmbiguous, false, false},
 		{"refusal", 429, `{"error":{"code":"too_many_requests","message":"busy","retryable":false}}`, AppendOutcomeFailed, false, true},
 		{"outer refusal", 429, `{"retryable":false,"error":{"code":"too_many_requests","message":"busy"}}`, AppendOutcomeFailed, false, false},
 		{"outer refusal overrides inner permission", 429, `{"retryable":false,"error":{"code":"too_many_requests","message":"busy","retryable":true}}`, AppendOutcomeFailed, false, true},

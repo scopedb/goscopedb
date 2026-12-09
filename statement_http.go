@@ -220,49 +220,45 @@ func (c *Client) hydrateChunkedResponse(ctx context.Context, id string, manifest
 	return &hydrated, nil
 }
 
-func (c *Client) cancelStatement(ctx context.Context, statementID string) (*StatementCancelResult, *statementResponse, error) {
-	req, err := c.resourceURL("statements", statementID, "cancel")
+func (c *Client) cancelStatement(ctx context.Context, statementID string) (*StatementCancelResult, error) {
+	endpoint, err := c.resourceURL("statements", statementID, "cancel")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	resp, err := c.postJSON(ctx, req, []byte{})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), nil)
 	if err != nil {
-		return nil, nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		return nil, err
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
 	}
 	defer closeResponseBody(resp.Body)
 	accepted := resp.StatusCode == http.StatusOK
-	maxBytes := 0
-	if !accepted {
-		maxBytes = maxDiagnosticBodyBytes
-	}
-	data, err := readResponseBody(resp.Body, maxBytes)
+	data, err := readResponseBody(resp.Body, maxDiagnosticBodyBytes)
 	if err != nil {
-		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to read cancel response", err)
+		return nil, newResponseError(resp, ErrorKindUnexpected, "failed to read cancel response", err)
 	}
 	if !accepted {
 		failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
-		return nil, nil, failure
+		return nil, failure
 	}
 
-	var stmtResp statementResponse
-	if err := json.Unmarshal(data, &stmtResp); err != nil {
-		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode cancel response", err)
+	var wire struct {
+		ID     string          `json:"statement_id"`
+		Status StatementStatus `json:"status"`
 	}
-	if stmtResp.ID == "" || stmtResp.ID != statementID {
-		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "cancel response ID is missing or does not match handle", nil)
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return nil, newResponseError(resp, ErrorKindUnexpected, "failed to decode cancel response", err)
 	}
-	if !stmtResp.Status.Terminated() {
-		return nil, nil, newResponseError(resp, ErrorKindUnexpected, fmt.Sprintf("invalid cancel response status %q", stmtResp.Status), nil)
+	if wire.ID == "" || wire.ID != statementID {
+		return nil, newResponseError(resp, ErrorKindUnexpected, "cancel response ID is missing or does not match handle", nil)
 	}
-	result := &StatementCancelResult{ID: stmtResp.ID, Status: stmtResp.Status}
-	if stmtResp.Created.IsZero() {
-		return result, nil, nil
+	if !wire.Status.Terminated() {
+		return nil, newResponseError(resp, ErrorKindUnexpected, fmt.Sprintf("invalid cancel response status %q", wire.Status), nil)
 	}
-	if err := validateStatementResponse(&stmtResp); err != nil {
-		return nil, nil, newResponseError(resp, ErrorKindUnexpected, "invalid statement response: "+err.Error(), err)
-	}
-	return result, &stmtResp, nil
+	return &StatementCancelResult{ID: wire.ID, Status: wire.Status}, nil
 }
 
 func readStatementResponse(resp *http.Response, expectedID *string, mismatchMessage string, submit bool) (*statementResponse, bool, error) {

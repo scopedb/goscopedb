@@ -158,8 +158,6 @@ func (s *AppendStream) shouldRetryAppend(err error) bool {
 
 func ambiguousAppendStreamError(message string, cause error) error {
 	result := newError(ErrorKindAppendRowsFailed, message, cause)
-	rowErrors := []AppendRowError{}
-	var rowErrorsTruncated bool
 	// Preserve the last attempt's diagnostic metadata while the state describes
 	// the outcome across all attempts, including an earlier lost response.
 	if last, ok := errors.AsType[*Error](cause); ok {
@@ -172,16 +170,10 @@ func ambiguousAppendStreamError(message string, cause error) error {
 			details := *last.WriteDetails
 			result.WriteDetails = &details
 		}
-		if last.AppendDetails != nil {
-			rowErrors = slices.Clone(last.AppendDetails.RowErrors)
-			rowErrorsTruncated = last.AppendDetails.RowErrorsTruncated
-		}
 		result.cause = cause
 	}
 	result.AppendDetails = &AppendErrorDetails{
-		Status:             AppendOutcomeAmbiguous,
-		RowErrors:          rowErrors,
-		RowErrorsTruncated: rowErrorsTruncated,
+		Status: AppendOutcomeAmbiguous,
 	}
 	return result
 }
@@ -213,10 +205,6 @@ func newAppendLastFailure(err error, state AppendOutcome) *AppendLastFailure {
 		details := *scopeErr.WriteDetails
 		failure.WriteDetails = &details
 	}
-	if scopeErr.AppendDetails != nil {
-		failure.RowErrors = slices.Clone(scopeErr.AppendDetails.RowErrors)
-		failure.RowErrorsTruncated = scopeErr.AppendDetails.RowErrorsTruncated
-	}
 	return failure
 }
 
@@ -226,7 +214,6 @@ func cloneAppendLastFailure(failure *AppendLastFailure) *AppendLastFailure {
 	}
 	cloned := *failure
 	cloned.Details = slices.Clone(failure.Details)
-	cloned.RowErrors = slices.Clone(failure.RowErrors)
 	if failure.WriteDetails != nil {
 		details := *failure.WriteDetails
 		cloned.WriteDetails = &details

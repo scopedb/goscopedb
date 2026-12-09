@@ -4,6 +4,21 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails.RowErrors`, `AppendErrorDetails.RowErrorsTruncated`, `AppendLastFailure.RowErrors`, and `AppendLastFailure.RowErrorsTruncated`. Inspect `Error.Code`, `Error.Message`, and `Error.Details` instead.
+* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex.UnmarshalJSON`; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns.
+* Remove legacy full-snapshot decoding from `StatementHandle.Cancel(ctx)`; call `Refresh(ctx)` or `Wait(ctx)` after `Cancel(ctx)` to fetch full terminal details.
+
+### Improvements
+
+* Add `StatementErrorCodeForbidden` (`"forbidden"`) for statement authorization failures.
+* Send bodyless `POST` requests on statement cancellation and stop sending the legacy `X-ScopeDB-Uncompressed-Content-Length` header.
+
+### Bug Fixes
+
+* Accept modern `401 unauthorized` and `403 forbidden` HTTP error responses instead of classifying `unauthorized` as an invalid error envelope.
+
 ## v0.10.0 (2026-12-09)
 
 ### Breaking Changes

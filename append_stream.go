@@ -234,10 +234,6 @@ type AppendLastFailure struct {
 	Retryable bool
 	// WriteDetails identifies a client timeout or cancellation, when present.
 	WriteDetails *WriteErrorDetails
-	// RowErrors preserves optional legacy row diagnostics; modern errors describe the whole request.
-	RowErrors []AppendRowError
-	// RowErrorsTruncated reports whether the service omitted additional row errors.
-	RowErrorsTruncated bool
 }
 
 // AppendStreamStats is a race-safe lifetime snapshot.

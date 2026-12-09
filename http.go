@@ -80,7 +80,6 @@ func (c *Client) postJSON(ctx context.Context, endpoint *url.URL, body []byte) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", string(c.compression))
-	req.Header.Set("X-ScopeDB-Uncompressed-Content-Length", strconv.Itoa(len(body)))
 	return c.do(req)
 }
 
@@ -103,7 +102,6 @@ type decodedErrorEnvelope struct {
 	RequestID string          `json:"request_id"`
 	Retryable *bool           `json:"-"`
 	Details   json.RawMessage `json:"details"`
-	modern    bool
 	parsed    bool
 	valid     bool
 }
@@ -111,26 +109,20 @@ type decodedErrorEnvelope struct {
 func parseErrorEnvelope(resp *http.Response, body []byte) decodedErrorEnvelope {
 	var envelope map[string]json.RawMessage
 	parsedMap := json.Unmarshal(body, &envelope) == nil && envelope != nil
-	nested, modern := envelope["error"]
-	target := body
-	fields := envelope
-	if modern {
-		target = nested
+	nested, hasError := envelope["error"]
+	var fields map[string]json.RawMessage
+	if hasError && json.Unmarshal(nested, &fields) != nil {
 		fields = nil
-		if json.Unmarshal(target, &fields) != nil {
-			fields = nil
-		}
 	}
 	var payload decodedErrorEnvelope
-	payload.modern = modern
-	payload.parsed = parsedMap && fields != nil &&
-		json.Unmarshal(target, &payload) == nil
+	payload.parsed = parsedMap && hasError && fields != nil &&
+		json.Unmarshal(nested, &payload) == nil
 	// Retry refusal remains meaningful even when other diagnostic fields are invalid.
 	var retryValid bool
 	payload.Retryable, retryValid = decodeRetryHint(fields["retryable"])
 	payload.parsed = payload.parsed && retryValid
 	outerValid := true
-	if modern && parsedMap {
+	if parsedMap {
 		if rawRequestID, ok := envelope["request_id"]; ok {
 			var requestID string
 			if json.Unmarshal(rawRequestID, &requestID) == nil {
@@ -152,7 +144,7 @@ func parseErrorEnvelope(resp *http.Response, body []byte) decodedErrorEnvelope {
 	payload.valid = payload.parsed && outerValid &&
 		payload.Code != nil && *payload.Code != "" && payload.Message != nil &&
 		resp.StatusCode >= 400 && resp.StatusCode < 600 &&
-		validHTTPErrorCode(*payload.Code, resp.StatusCode, modern)
+		validHTTPErrorCode(*payload.Code, resp.StatusCode)
 	return payload
 }
 
@@ -167,7 +159,7 @@ func decodeRetryHint(raw json.RawMessage) (*bool, bool) {
 	return hint, true
 }
 
-func validHTTPErrorCode(code string, status int, modern bool) bool {
+func validHTTPErrorCode(code string, status int) bool {
 	if code == "" {
 		return false
 	}
@@ -175,6 +167,10 @@ func validHTTPErrorCode(code string, status int, modern bool) bool {
 	switch code {
 	case "bad_request":
 		expected = 400
+	case "unauthorized":
+		expected = 401
+	case "forbidden":
+		expected = 403
 	case "not_found":
 		expected = 404
 	case "method_not_allowed":
@@ -191,10 +187,8 @@ func validHTTPErrorCode(code string, status int, modern bool) bool {
 		expected = 500
 	case "service_unavailable":
 		expected = 503
-	case "statement_timeout":
+	case "statement_timeout", "invalid_request", "payload_too_large", "timeout", "unavailable", "internal_error":
 		return false
-	case "invalid_request", "unauthorized", "payload_too_large", "timeout", "unavailable", "internal_error":
-		return !modern
 	default:
 		return true
 	}

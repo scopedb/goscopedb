@@ -122,10 +122,13 @@ func TestCatalogMutationOutcome(t *testing.T) {
 		code      string
 		outcome   CatalogMutationOutcome
 	}{
-		{"version conflict", 412, `{"code":"precondition_failed","message":"stale"}`, false, false, "precondition_failed", CatalogMutationRejected},
+		{"version conflict", 412, `{"error":{"code":"precondition_failed","message":"stale"}}`, false, false, "precondition_failed", CatalogMutationRejected},
+		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"missing credentials"}}`, false, false, "unauthorized", CatalogMutationRejected},
+		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, false, false, "forbidden", CatalogMutationRejected},
 		{"empty error code", 412, `{"error":{"code":"","message":"stale"}}`, false, false, "", CatalogMutationUnknown},
 		{"mismatched error code", 412, `{"error":{"code":"internal_server_error","message":"stale"}}`, false, false, "internal_server_error", CatalogMutationUnknown},
-		{"missing error message", 412, `{"code":"precondition_failed"}`, false, false, "precondition_failed", CatalogMutationUnknown},
+		{"missing error message", 412, `{"error":{"code":"precondition_failed"}}`, false, false, "precondition_failed", CatalogMutationUnknown},
+		{"legacy unwrapped error", 412, `{"code":"precondition_failed","message":"stale"}`, false, false, "", CatalogMutationUnknown},
 		{"gateway", 502, "response lost", false, false, "", CatalogMutationUnknown},
 		{"truncated acknowledgement", 200, "", true, false, "", CatalogMutationUnknown},
 		{"missing acknowledgement", 200, `{}`, false, false, "", CatalogMutationUnknown},
@@ -210,7 +213,6 @@ func TestCatalogSearchAnalyzerRoundTrip(t *testing.T) {
 		{"omitted", "", nil},
 		{"null", `,"analyzer":null`, nil},
 		{"default", `,"analyzer":{}`, nil},
-		{"legacy", `,"analyzer":"log"`, nil},
 		{"disabled", `,"analyzer":{"patterns":[]}`, &CatalogSearchAnalyzer{Patterns: []string{}}},
 		{"custom", `,"analyzer":{"patterns":["[A-Za-z0-9_]+","req-[0-9]+"]}`, &CatalogSearchAnalyzer{Patterns: []string{"[A-Za-z0-9_]+", "req-[0-9]+"}}},
 	} {
@@ -244,7 +246,7 @@ func TestCatalogSearchAnalyzerRoundTrip(t *testing.T) {
 
 func TestCatalogRejectsUnsupportedSearchIndexes(t *testing.T) {
 	for _, field := range []string{
-		`"future":1`, `"analyzer":"custom"`, `"analyzer":123`, `"analyzer":[]`, `"analyzer":true`,
+		`"future":1`, `"analyzer":"log"`, `"analyzer":"custom"`, `"analyzer":123`, `"analyzer":[]`, `"analyzer":true`,
 		`"analyzer":{"patterns":[],"future":1}`, `"analyzer":{"future":1}`, `"analyzer":{"patterns":null}`,
 		`"analyzer":{"patterns":["a",null]}`, `"analyzer":{"patterns":[1]}`,
 	} {

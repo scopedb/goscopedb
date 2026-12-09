@@ -43,7 +43,7 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			// The prefix remains valid JSON if the oversized whitespace is cut,
 			// but must not be trusted as a complete acknowledgement.
-			prefix := `{"code":"rejected","message":"server rejected","retryable":true,"details":{"status":"rejected","row_errors":[]}}`
+			prefix := `{"error":{"code":"too_many_requests","message":"server rejected","retryable":true}}`
 			if test.name == "table stats" {
 				prefix = `{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":0}`
 			} else if test.status == http.StatusOK {
@@ -94,7 +94,6 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 				last := stream.Stats().LastFailure
 				require.LessOrEqual(t, len(last.Message), maxDiagnosticBodyBytes)
 				require.Empty(t, last.Details)
-				require.Empty(t, last.RowErrors)
 			}
 		})
 	}
@@ -103,7 +102,7 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 func TestResponseLimitPreservesCompleteDiagnosticsAndLargeResults(t *testing.T) {
 	id := uuid.NewString()
 	value := strings.Repeat("x", maxDiagnosticBodyBytes+1)
-	prefix := `{"code":"schema_mismatch","message":"invalid column","details":{"status":"rejected","row_errors":[]}}`
+	prefix := `{"error":{"code":"bad_request","message":"invalid column"}}`
 	for _, operation := range []string{"error at limit", "query result", "catalog definition"} {
 		t.Run(operation, func(t *testing.T) {
 			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
@@ -111,7 +110,7 @@ func TestResponseLimitPreservesCompleteDiagnosticsAndLargeResults(t *testing.T) 
 				data := ""
 				switch operation {
 				case "error at limit":
-					status = http.StatusUnprocessableEntity
+					status = http.StatusBadRequest
 					data = prefix + strings.Repeat(" ", maxDiagnosticBodyBytes-len(prefix))
 				case "query result":
 					data = `{"statement_id":"` + id + `","created_at":"2026-10-27T00:00:00Z","status":"finished","result_set":{"format":"json","metadata":{"fields":[{"name":"text","data_type":"string"}],"num_rows":1},"rows":[["` + value + `"]]}}`
@@ -125,7 +124,7 @@ func TestResponseLimitPreservesCompleteDiagnosticsAndLargeResults(t *testing.T) 
 				_, err := client.Table("events").AppendNDJSON(t.Context(), []byte(`{"id":1}`))
 				require.NotErrorIs(t, err, ErrResponseTooLarge)
 				failure := requireError(t, err)
-				require.Equal(t, "schema_mismatch", failure.Code)
+				require.Equal(t, "bad_request", failure.Code)
 				require.Equal(t, "invalid column", failure.Message)
 				require.Equal(t, AppendOutcomeFailed, failure.AppendDetails.Status)
 			case "query result":

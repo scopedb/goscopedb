@@ -145,7 +145,7 @@ func (h *StatementHandle) ID() string {
 }
 
 // Snapshot returns the latest local observation without making a request.
-// It is nil until Submit, Refresh, or a full-response Cancel receives a complete observation.
+// It is nil until Submit or Refresh receives a complete observation.
 // After Submit receives a chunked result manifest, Snapshot is nil until Refresh or Wait fetches the chunks.
 func (h *StatementHandle) Snapshot() *StatementSnapshot {
 	return h.resp.Load().snapshot()
@@ -292,29 +292,17 @@ func (h *StatementHandle) cancelledError() *Error {
 }
 
 // Cancel requests server cancellation and returns the confirmed terminal status.
-// If execution finished or failed, use Wait to retrieve its result or error.
+// If execution finished or failed, use Wait or Refresh to retrieve its result or error.
 func (h *StatementHandle) Cancel(ctx context.Context) (*StatementCancelResult, error) {
 	if cached := h.cachedCancelResult(); cached != nil {
 		return cached, nil
 	}
-	result, full, err := h.c.cancelStatement(ctx, h.id)
+	result, err := h.c.cancelStatement(ctx, h.id)
 	if err != nil {
 		if cached := h.cachedCancelResult(); cached != nil {
 			return cached, nil
 		}
 		return nil, h.c.redactError(statementError(err, &h.id))
-	}
-	if full.isChunked() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if cached := h.resp.Load(); cached == nil || !cached.Status.Terminated() {
-			h.pendingChunked.Store(full)
-		}
-		return h.cachedCancelResult(), nil
-	}
-	if full != nil {
-		snapshot, _ := h.observe(full, nil)
-		return &StatementCancelResult{ID: snapshot.ID, Status: snapshot.Status}, nil
 	}
 	h.mu.Lock()
 	h.cancelResp.CompareAndSwap(nil, result)
@@ -360,6 +348,9 @@ const (
 	// StatementErrorCodeBadRequest indicates that the statement could not be
 	// prepared or executed because of invalid input.
 	StatementErrorCodeBadRequest StatementErrorCode = "bad_request"
+	// StatementErrorCodeForbidden indicates that the caller lacks permission
+	// to execute the statement against one or more referenced resources.
+	StatementErrorCodeForbidden StatementErrorCode = "forbidden"
 	// StatementErrorCodeInternalServerError indicates an internal execution failure.
 	StatementErrorCodeInternalServerError StatementErrorCode = "internal_server_error"
 	// StatementErrorCodeTimeout indicates that the server-side time limit was
