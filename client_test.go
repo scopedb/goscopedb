@@ -140,7 +140,7 @@ func TestClientRedirectPolicyAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(owned.Close)
 	_, err = owned.Table("events").AppendNDJSON(t.Context(), []byte(`{}`))
-	require.NoError(t, err)
+	require.Equal(t, http.StatusTemporaryRedirect, requireError(t, err).HTTPStatus)
 
 	transport := &trackedTransport{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 	t.Cleanup(transport.Transport.CloseIdleConnections)

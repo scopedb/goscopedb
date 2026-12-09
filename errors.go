@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"net/http"
 	"time"
 )
 
@@ -107,6 +109,34 @@ type Error struct {
 	cause error
 }
 
+// StatementTimeoutCause identifies why a statement terminated with statement_timeout.
+type StatementTimeoutCause string
+
+const (
+	// StatementTimeoutCauseQueued means the statement expired in the pending queue before execution started.
+	StatementTimeoutCauseQueued StatementTimeoutCause = "queued"
+	// StatementTimeoutCauseRunning means the deadline expired after execution began.
+	StatementTimeoutCauseRunning StatementTimeoutCause = "running"
+	// StatementTimeoutCauseEstimatedExceeded means execution aborted early because the adaptive estimate exceeded the timeout.
+	StatementTimeoutCauseEstimatedExceeded StatementTimeoutCause = "estimated"
+	// StatementTimeoutCauseUnknown means the server omitted or returned an unrecognized cause.
+	StatementTimeoutCauseUnknown StatementTimeoutCause = "unknown"
+)
+
+// StatementTimeoutDetails holds parsed timeout diagnostics from a terminal statement_timeout failure.
+type StatementTimeoutDetails struct {
+	Timeout   time.Duration
+	Estimated *time.Duration
+	Cause     StatementTimeoutCause
+}
+
+// DiagnosticAnnotation locates a UTF-8 byte span in a submitted ScopeQL statement.
+type DiagnosticAnnotation struct {
+	Start   int
+	End     int
+	Message string
+}
+
 // Error returns the human-readable error message.
 func (e *Error) Error() string {
 	return e.Message
@@ -115,6 +145,119 @@ func (e *Error) Error() string {
 // Unwrap returns the transport, decoding, or configuration error that caused this error.
 func (e *Error) Unwrap() error {
 	return e.cause
+}
+
+// IsConditionNotMatch reports whether a caller-supplied precondition failed (HTTP 412 precondition_failed).
+func (e *Error) IsConditionNotMatch() bool {
+	return e != nil && (e.HTTPStatus == http.StatusPreconditionFailed || e.Code == "precondition_failed")
+}
+
+// IsConflict reports whether the server reported a state conflict (HTTP 409 conflict).
+func (e *Error) IsConflict() bool {
+	return e != nil && (e.HTTPStatus == http.StatusConflict || e.Code == "conflict")
+}
+
+// IsTransient reports whether the underlying failure condition is transient (advisory).
+// A transient failure on an ambiguous mutation is not automatically safe to replay;
+// check Retryable and AppendDetails/CatalogOutcome before repeating the same call.
+func (e *Error) IsTransient() bool {
+	if e == nil {
+		return false
+	}
+	return e.Retryable || e.HTTPStatus == http.StatusRequestTimeout || e.HTTPStatus == http.StatusTooManyRequests || e.HTTPStatus >= 500 || e.WriteDetails != nil
+}
+
+// StatementTimeout parses structured timeout diagnostics from a terminal statement_timeout failure.
+// Returns (nil, false) for non-timeout failures, client wait timeouts, or malformed details.
+func (e *Error) StatementTimeout() (*StatementTimeoutDetails, bool) {
+	if e == nil || e.StatementDetails == nil || e.StatementDetails.Code != StatementErrorCodeTimeout || len(e.StatementDetails.Details) == 0 {
+		return nil, false
+	}
+	var raw struct {
+		TimeoutSeconds   *float64 `json:"timeout_seconds"`
+		EstimatedSeconds *float64 `json:"estimated_seconds"`
+		Cause            *string  `json:"cause"`
+	}
+	if err := json.Unmarshal(e.StatementDetails.Details, &raw); err != nil || raw.TimeoutSeconds == nil {
+		return nil, false
+	}
+	timeout, ok := positiveDurationSeconds(*raw.TimeoutSeconds)
+	if !ok {
+		return nil, false
+	}
+	var estimated *time.Duration
+	if raw.EstimatedSeconds != nil {
+		d, ok := positiveDurationSeconds(*raw.EstimatedSeconds)
+		if !ok {
+			return nil, false
+		}
+		estimated = &d
+	}
+	cause := StatementTimeoutCauseUnknown
+	if raw.Cause != nil {
+		switch *raw.Cause {
+		case "queued":
+			cause = StatementTimeoutCauseQueued
+		case "running":
+			cause = StatementTimeoutCauseRunning
+		case "estimated":
+			cause = StatementTimeoutCauseEstimatedExceeded
+		}
+	} else if estimated != nil {
+		cause = StatementTimeoutCauseEstimatedExceeded
+	}
+	return &StatementTimeoutDetails{
+		Timeout:   timeout,
+		Estimated: estimated,
+		Cause:     cause,
+	}, true
+}
+
+// DiagnosticAnnotations parses validated UTF-8 byte-span annotations from error details.
+func (e *Error) DiagnosticAnnotations() ([]DiagnosticAnnotation, bool) {
+	if e == nil {
+		return nil, false
+	}
+	rawDetails := e.Details
+	if len(rawDetails) == 0 && e.StatementDetails != nil {
+		rawDetails = e.StatementDetails.Details
+	}
+	if len(rawDetails) == 0 {
+		return nil, false
+	}
+	var raw struct {
+		Annotations []struct {
+			Start   *int    `json:"start"`
+			End     *int    `json:"end"`
+			Message *string `json:"message"`
+		} `json:"annotations"`
+	}
+	if err := json.Unmarshal(rawDetails, &raw); err != nil || len(raw.Annotations) == 0 {
+		return nil, false
+	}
+	annotations := make([]DiagnosticAnnotation, 0, len(raw.Annotations))
+	for _, item := range raw.Annotations {
+		if item.Start == nil || item.End == nil || item.Message == nil || *item.Start < 0 || *item.Start > *item.End {
+			return nil, false
+		}
+		annotations = append(annotations, DiagnosticAnnotation{
+			Start:   *item.Start,
+			End:     *item.End,
+			Message: *item.Message,
+		})
+	}
+	return annotations, true
+}
+
+func positiveDurationSeconds(seconds float64) (time.Duration, bool) {
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 {
+		return 0, false
+	}
+	nanos := seconds * float64(time.Second)
+	if nanos > float64(math.MaxInt64) {
+		return 0, false
+	}
+	return time.Duration(nanos), true
 }
 
 func newError(kind ErrorKind, message string, cause error) *Error {

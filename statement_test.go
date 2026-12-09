@@ -18,6 +18,7 @@ package scopedb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -741,4 +742,47 @@ func TestStatementCancelRejectsInvalidResponse(t *testing.T) {
 		require.Equal(t, ErrorKindUnexpected, failure.Kind)
 		require.Equal(t, &id, failure.StatementID)
 	}
+}
+
+func TestErrorTypedViewsAndHelpers(t *testing.T) {
+	id := uuid.NewString()
+	t.Run("estimated timeout", func(t *testing.T) {
+		client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+			return httpResponse(200, fmt.Sprintf(`{"statement_id":%q,"status":"failed","created_at":"2026-01-01T00:00:00Z","progress":{},"error":{"code":"statement_timeout","message":"estimated to exceed","details":{"timeout_seconds":30.0,"estimated_seconds":120.5,"cause":"estimated"}}}`, id)), nil
+		})
+		_, err := client.Statement("SELECT 1").Execute(t.Context())
+		failure := requireError(t, err)
+		timeout, ok := failure.StatementTimeout()
+		require.True(t, ok)
+		require.Equal(t, 30*time.Second, timeout.Timeout)
+		require.NotNil(t, timeout.Estimated)
+		require.Equal(t, 120500*time.Millisecond, *timeout.Estimated)
+		require.Equal(t, StatementTimeoutCauseEstimatedExceeded, timeout.Cause)
+	})
+	t.Run("queued timeout and malformed fallback", func(t *testing.T) {
+		queued := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":5,"cause":"queued"}`)}}
+		timeout, ok := queued.StatementTimeout()
+		require.True(t, ok)
+		require.Equal(t, 5*time.Second, timeout.Timeout)
+		require.Nil(t, timeout.Estimated)
+		require.Equal(t, StatementTimeoutCauseQueued, timeout.Cause)
+
+		malformed := &Error{StatementDetails: &StatementErrorDetails{Code: StatementErrorCodeTimeout, Details: json.RawMessage(`{"timeout_seconds":-1}`)}}
+		_, ok = malformed.StatementTimeout()
+		require.False(t, ok)
+	})
+	t.Run("diagnostic annotations and precondition helpers", func(t *testing.T) {
+		syntax := &Error{Details: json.RawMessage(`{"annotations":[{"start":7,"end":11,"message":"unknown"}]}`)}
+		annotations, ok := syntax.DiagnosticAnnotations()
+		require.True(t, ok)
+		require.Equal(t, []DiagnosticAnnotation{{Start: 7, End: 11, Message: "unknown"}}, annotations)
+
+		badSpan := &Error{Details: json.RawMessage(`{"annotations":[{"start":12,"end":11,"message":"bad"}]}`)}
+		_, ok = badSpan.DiagnosticAnnotations()
+		require.False(t, ok)
+
+		require.True(t, (&Error{HTTPStatus: 412, Code: "precondition_failed"}).IsConditionNotMatch())
+		require.True(t, (&Error{HTTPStatus: 409, Code: "conflict"}).IsConflict())
+		require.True(t, (&Error{HTTPStatus: 503}).IsTransient())
+	})
 }

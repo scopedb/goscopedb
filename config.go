@@ -56,8 +56,9 @@ type Config struct {
 	WriteTimeout *time.Duration `json:"write_timeout"`
 	// HTTPClient is the HTTP client used to send requests.
 	//
-	// When nil, the SDK creates and owns an independent HTTP client using Go's
-	// default redirect policy. A supplied client retains its redirect policy,
-	// remains owned by the caller, and is never closed by the SDK.
+	// When nil, the SDK creates and owns an independent HTTP client that does not
+	// follow redirects so mutations cannot silently replay across hops. A supplied
+	// client retains its redirect policy, remains owned by the caller, and is never
+	// closed by the SDK.
 	HTTPClient *http.Client `json:"-"`
 }
