@@ -183,6 +183,10 @@ func checkChangelogLinks(body, root, selfContent string, definitions map[string]
 			}
 			continue
 		}
+		if filepath.IsAbs(path) || path == ".." || strings.HasPrefix(path, "../") {
+			violations = append(violations, "CHANGELOG.md: broken relative link `"+dest+"`")
+			continue
+		}
 		target := filepath.Join(root, filepath.FromSlash(path))
 		info, err := os.Stat(target)
 		if err != nil || info.IsDir() {
@@ -190,7 +194,7 @@ func checkChangelogLinks(body, root, selfContent string, definitions map[string]
 			continue
 		}
 		if anchor != "" && strings.HasSuffix(path, ".md") {
-			targetContent, readErr := os.ReadFile(target)
+			targetContent, readErr := os.ReadFile(target) // #nosec G304 -- target is a changelog-declared relative link resolved under the repository root for linting.
 			if readErr != nil {
 				violations = append(violations, "CHANGELOG.md: link `"+dest+"` target `"+path+"` cannot be read: "+readErr.Error())
 			} else if !changelogHeadingSlugs(string(targetContent))[anchor] {
@@ -420,13 +424,13 @@ func writeChangelogFixture(t *testing.T, changelog string, migrations map[string
 	t.Helper()
 	root := t.TempDir()
 	docs := filepath.Join(root, "docs")
-	require.NoError(t, os.MkdirAll(docs, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte(changelog), 0o644))
+	require.NoError(t, os.MkdirAll(docs, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte(changelog), 0o600))
 	for name, body := range migrations {
 		if body == "" {
 			body = "# Upgrade heading\n"
 		}
-		require.NoError(t, os.WriteFile(filepath.Join(docs, name), []byte(body), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(docs, name), []byte(body), 0o600))
 	}
 	return root
 }
