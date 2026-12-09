@@ -6,7 +6,7 @@ The module lives at the repository root and uses `vX.Y.Z` tags. The tag determin
 
 Compare changes with the latest published tag and choose the next version. For a pre-1.0 release, API-breaking changes require a new minor version. Move the Unreleased entries into a dated `## vX.Y.Z (YYYY-MM-DD)` section in [CHANGELOG.md](CHANGELOG.md), leaving an empty Unreleased section for subsequent work.
 
-Use `*` bullets and the nonempty sections Breaking Changes, New Features, Bug Fixes, and Improvements, in that order. Describe user-observable changes and link breaking changes to the corresponding migration guide. Preserve published entries. Keep implementation refactors, test maintenance, and transient release status out of user-facing notes.
+Use `*` bullets and the nonempty sections Breaking Changes, New Features, Bug Fixes, and Improvements, in that order. Describe user-observable changes and link breaking changes to the corresponding migration guide. Preserve published entries. Keep implementation refactors, test maintenance, and transient release status out of user-facing notes. `go test` enforces the Unreleased and post-v0.6.2 changelog structure, link targets, and migration links (see `changelog_test.go`); fix violations in the change that introduces them.
 
 Verify the candidate using the [local checks](CONTRIBUTING.md#local-checks). Review exported API documentation, compile examples, and check repository links and the final diff. Update `go.mod` and `go.sum` only when the module's requirements actually change. Open a release PR with its compatibility changes and validation results.
 
