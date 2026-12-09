@@ -21,7 +21,7 @@ git tag -a "$release_version" "$release_commit" -m "Release $release_version for
 git push origin "$release_version"
 ```
 
-Pushing the tag triggers [the release workflow](.github/workflows/release.yml), which re-runs the Ubuntu `check`/`build`/`test:race` validation on the tagged commit, verifies that it is on `main` and has a matching dated section in [CHANGELOG.md](CHANGELOG.md), and creates the GitHub release using that changelog section as its notes. The new release becomes Latest unless a higher stable version already exists (for example, a backport patch on an older line). Never move a published version tag; corrections require another version.
+Pushing the tag triggers [the release workflow](.github/workflows/release.yml), which re-runs the Ubuntu `check`/`build`/`test:race` validation on the tagged commit and verifies that it is on `main` and has a matching dated section in [CHANGELOG.md](CHANGELOG.md). This library does not create GitHub Releases: the tag itself is the version consumed through the Go module proxy, and the changelog section at the tag is the release notes. Note that the workflow cannot gate module-proxy availability — once the tag is pushed, proxies can observe it regardless of the validation result — so treat a failed release workflow as a broken release that needs a follow-up version. Never move a published version tag; corrections require another version.
 
 ## Verify availability
 
