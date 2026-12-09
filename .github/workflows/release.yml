@@ -26,8 +26,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Validate release (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - name: Check, build, and test the tagged commit
+        run: |
+          mise run check
+          mise run build
+          mise run test:race
+
   release:
     name: Create GitHub Release
+    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -70,4 +86,11 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md --verify-tag
+        run: |
+          git fetch --tags --force origin
+          highest="$(git tag --list 'v*' --format='%(refname:short)' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          latest=true
+          if [ "${highest}" != "${GITHUB_REF_NAME}" ]; then
+            latest=false
+          fi
+          gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file release-notes.md --verify-tag --latest="${latest}"
