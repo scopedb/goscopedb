@@ -14,7 +14,6 @@
 
 name: CI (Go SDK)
 on:
-  workflow_call:
   pull_request:
     branches: [ main ]
   push:
