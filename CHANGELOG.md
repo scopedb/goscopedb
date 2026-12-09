@@ -13,7 +13,7 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ### New Features
 
-* Add defensively validated optional error helpers `Error.StatementTimeout()` (`StatementTimeoutDetails`, `StatementTimeoutCause`), `Error.DiagnosticAnnotations()` (`DiagnosticAnnotation`), `Error.IsConditionNotMatch()`, `Error.IsConflict()`, and advisory `Error.IsTransient()`.
+* Add defensively validated optional error helpers `Error.StatementTimeout()` (`StatementTimeoutDetails`), `Error.DiagnosticAnnotations()` (`DiagnosticAnnotation`), `Error.IsConditionNotMatch()`, `Error.IsConflict()`, and advisory `Error.IsTransient()`.
 
 ### Improvements
 

@@ -109,25 +109,10 @@ type Error struct {
 	cause error
 }
 
-// StatementTimeoutCause identifies why a statement terminated with statement_timeout.
-type StatementTimeoutCause string
-
-const (
-	// StatementTimeoutCauseQueued means the statement expired in the pending queue before execution started.
-	StatementTimeoutCauseQueued StatementTimeoutCause = "queued"
-	// StatementTimeoutCauseRunning means the deadline expired after execution began.
-	StatementTimeoutCauseRunning StatementTimeoutCause = "running"
-	// StatementTimeoutCauseEstimatedExceeded means execution aborted early because the adaptive estimate exceeded the timeout.
-	StatementTimeoutCauseEstimatedExceeded StatementTimeoutCause = "estimated"
-	// StatementTimeoutCauseUnknown means the server omitted or returned an unrecognized cause.
-	StatementTimeoutCauseUnknown StatementTimeoutCause = "unknown"
-)
-
 // StatementTimeoutDetails holds parsed timeout diagnostics from a terminal statement_timeout failure.
 type StatementTimeoutDetails struct {
 	Timeout   time.Duration
 	Estimated *time.Duration
-	Cause     StatementTimeoutCause
 }
 
 // DiagnosticAnnotation locates a UTF-8 byte span in a submitted ScopeQL statement.
@@ -176,7 +161,6 @@ func (e *Error) StatementTimeout() (*StatementTimeoutDetails, bool) {
 	var raw struct {
 		TimeoutSeconds   *float64 `json:"timeout_seconds"`
 		EstimatedSeconds *float64 `json:"estimated_seconds"`
-		Cause            *string  `json:"cause"`
 	}
 	if err := json.Unmarshal(e.StatementDetails.Details, &raw); err != nil || raw.TimeoutSeconds == nil {
 		return nil, false
@@ -193,23 +177,9 @@ func (e *Error) StatementTimeout() (*StatementTimeoutDetails, bool) {
 		}
 		estimated = &d
 	}
-	cause := StatementTimeoutCauseUnknown
-	if raw.Cause != nil {
-		switch *raw.Cause {
-		case "queued":
-			cause = StatementTimeoutCauseQueued
-		case "running":
-			cause = StatementTimeoutCauseRunning
-		case "estimated":
-			cause = StatementTimeoutCauseEstimatedExceeded
-		}
-	} else if estimated != nil {
-		cause = StatementTimeoutCauseEstimatedExceeded
-	}
 	return &StatementTimeoutDetails{
 		Timeout:   timeout,
 		Estimated: estimated,
-		Cause:     cause,
 	}, true
 }
 
