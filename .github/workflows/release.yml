@@ -68,4 +68,3 @@ jobs:
           mise run check
           mise run build
           mise run test:race
-
