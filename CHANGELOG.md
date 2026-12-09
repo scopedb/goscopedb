@@ -4,6 +4,8 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+## v0.11.0 (2026-12-09)
+
 ### Breaking Changes
 
 * Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails.RowErrors`, `AppendErrorDetails.RowErrorsTruncated`, `AppendLastFailure.RowErrors`, and `AppendLastFailure.RowErrorsTruncated`. Inspect `Error.Code`, `Error.Message`, and `Error.Details` instead. See [Upgrade from 0.10 to 0.11](docs/migration-0.11.md#require-the-modern-error-envelope).
