@@ -815,3 +815,50 @@ func TestErrorTypedViewsAndHelpers(t *testing.T) {
 		require.False(t, ok)
 	})
 }
+
+func TestStatementWaitLongPollAndMinInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		id := uuid.NewString()
+		var (
+			attempt   int
+			lastReply time.Time
+			gaps      []time.Duration
+		)
+		client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+			arrived := time.Now()
+			if !lastReply.IsZero() {
+				gaps = append(gaps, arrived.Sub(lastReply))
+			}
+			current := attempt
+			attempt++
+			var body string
+			switch current {
+			case 0, 1:
+				body = statementJSON(id, "running", "")
+			case 2:
+				time.Sleep(time.Second)
+				body = statementJSON(id, "running", "")
+			case 3:
+				time.Sleep(30 * time.Millisecond)
+				body = statementJSON(id, "running", "")
+			default:
+				body = statementJSON(id, "finished", finishedResult)
+			}
+			lastReply = time.Now()
+			return httpResponse(200, body), nil
+		})
+
+		result, err := client.StatementHandle(id).Wait(t.Context())
+		require.NoError(t, err)
+		row, found, err := result.First()
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, int64(42), row["n"])
+		require.Equal(t, []time.Duration{
+			100 * time.Millisecond,
+			100 * time.Millisecond,
+			0,
+			70 * time.Millisecond,
+		}, gaps)
+	})
+}

@@ -221,12 +221,12 @@ func (h *StatementHandle) observe(resp *statementResponse, err error) (*Statemen
 // Use Cancel with a live context to request server cancellation. Terminal
 // results remain cached even after the server expires its saved result.
 func (h *StatementHandle) Wait(ctx context.Context) (*ResultSet, error) {
-	delay := 5 * time.Millisecond
-	maxDelay := time.Second
+	const minPollInterval = 100 * time.Millisecond
 	for {
 		if h.cancelledWithoutSnapshot() {
 			return nil, h.cancelledError()
 		}
+		started := time.Now()
 		snapshot, err := h.Refresh(ctx)
 		if h.cancelledWithoutSnapshot() {
 			return nil, h.cancelledError()
@@ -260,15 +260,16 @@ func (h *StatementHandle) Wait(ctx context.Context) (*ResultSet, error) {
 			}
 		}
 
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, statementError(ctx.Err(), &h.id)
-		case <-timer.C:
-		}
-		if delay < maxDelay {
-			delay = min(delay*2, maxDelay)
+		if sleepFor := minPollInterval - time.Since(started); sleepFor > 0 {
+			timer := time.NewTimer(sleepFor)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, statementError(ctx.Err(), &h.id)
+			case <-timer.C:
+			}
+		} else if err := ctx.Err(); err != nil {
+			return nil, statementError(err, &h.id)
 		}
 	}
 }
