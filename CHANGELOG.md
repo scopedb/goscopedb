@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+### Bug Fixes
+
+* Encode finite `float64` and `float32` row values with magnitude above `2^54` and below `1e21` with an explicit fractional digit so ScopeDB parses them as FLOAT tokens instead of signed 64-bit integers, which rejected the whole batch.
+
 ### Improvements
 
 * Poll active statements in `StatementHandle.Wait(ctx)` immediately after server long-polls instead of unconditionally backing off up to 1 second, while enforcing a 100 ms minimum interval when the server replies quickly.

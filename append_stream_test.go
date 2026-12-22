@@ -335,6 +335,89 @@ func TestAppendStreamConcurrentSendAndShutdown(t *testing.T) {
 	require.ErrorIs(t, stream.TrySend(map[string]int{"id": 99}), ErrAppendStreamClosed)
 }
 
+func TestAppendStreamEncodesLargeFloatValuesAsFloatTokens(t *testing.T) {
+	var body string
+	stream := newTestAppendStream(t, AppendStreamOptions{}, func(r *http.Request) (*http.Response, error) {
+		data, err := decodeCompressedRequestBody(r)
+		require.NoError(t, err)
+		body = string(data)
+		return appendSuccess(1), nil
+	})
+	row := largeFloatAppendRow{
+		ID:       42,
+		Small:    1.5,
+		Large:    18022417839848888,
+		Negative: -18022202128902568,
+		Float32:  1e20,
+		Exact:    1 << 54,
+		Exponent: 1e21,
+		Quoted:   18022417839848888,
+		Raw:      json.Number("18022417839848888"),
+		Nested: map[string]any{
+			"items": []any{1e20, map[string]any{"negative": -18022202128902568.0}},
+		},
+	}
+	require.NoError(t, stream.Send(t.Context(), row))
+	_, err := stream.Shutdown(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, `{"id":42,"small":1.5,"large":18022417839848888.0,"negative":-18022202128902568.0,"float32":100000002004087734272.0,"exact":18014398509481984,"exponent":1e+21,"quoted":"18022417839848888.0","raw":18022417839848888,"nested":{"items":[100000000000000000000.0,{"negative":-18022202128902568.0}]}}`, body)
+}
+
+func TestAppendStreamKeepsStandardRowEncodingOutsideLargeFloats(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  any
+	}{
+		{"nil containers", map[string]any{"slice": []int(nil), "object": map[string]int(nil)}},
+		{"small floats", struct {
+			Float   float64 `json:"float"`
+			Integer int64   `json:"integer"`
+		}{100, 42}},
+		{"omitempty and html escaping", struct {
+			Empty float64 `json:"empty,omitempty"`
+			Text  string  `json:"text"`
+		}{0, "<&>"}},
+		{"raw message", map[string]json.RawMessage{"raw": json.RawMessage(`{"nested":18022417839848888}`)}},
+		{"custom marshaler", literalAppendRow{}},
+		{"time and bytes", map[string]any{"time": time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), "data": []byte("hi")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body string
+			stream := newTestAppendStream(t, AppendStreamOptions{}, func(r *http.Request) (*http.Response, error) {
+				data, err := decodeCompressedRequestBody(r)
+				require.NoError(t, err)
+				body = string(data)
+				return appendSuccess(1), nil
+			})
+			expected, err := json.Marshal(tc.row)
+			require.NoError(t, err)
+			require.NoError(t, stream.Send(t.Context(), tc.row))
+			_, err = stream.Shutdown(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, string(expected), body)
+		})
+	}
+}
+
+type largeFloatAppendRow struct {
+	ID       int64          `json:"id"`
+	Small    float64        `json:"small"`
+	Large    float64        `json:"large"`
+	Negative float64        `json:"negative"`
+	Float32  float32        `json:"float32"`
+	Exact    float64        `json:"exact"`
+	Exponent float64        `json:"exponent"`
+	Quoted   float64        `json:"quoted,string"`
+	Raw      json.Number    `json:"raw"`
+	Nested   map[string]any `json:"nested"`
+}
+
+type literalAppendRow struct{}
+
+func (literalAppendRow) MarshalJSON() ([]byte, error) {
+	return []byte(`{"custom":18022417839848888}`), nil
+}
+
 func TestAppendStreamRejectsUnsendableRows(t *testing.T) {
 	stream := newTestAppendStream(t, AppendStreamOptions{}, func(*http.Request) (*http.Response, error) {
 		t.Error("invalid row was dispatched")
