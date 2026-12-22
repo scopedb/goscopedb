@@ -414,7 +414,7 @@ func (s *AppendStream) Send(ctx context.Context, row any) error {
 	if err := s.checkOpen(); err != nil {
 		return err
 	}
-	payload, err := marshalAppendRecord(row)
+	payload, err := MarshalAppendRow(row)
 	if err != nil {
 		return newError(ErrorKindAppendRowsFailed, err.Error(), err)
 	}
@@ -469,7 +469,7 @@ func (s *AppendStream) TrySend(row any) error {
 		s.noteDrop(appendDropClosed)
 		return err
 	}
-	payload, err := marshalAppendRecord(row)
+	payload, err := MarshalAppendRow(row)
 	if err != nil {
 		if errors.Is(err, ErrAppendRowTooLarge) {
 			s.noteDrop(appendDropRowTooLarge)
@@ -773,7 +773,12 @@ func marshalLargeFloat[T float32 | float64](enc *jsontext.Encoder, value T) erro
 	return enc.WriteValue(jsontext.Value(strconv.FormatFloat(float64(value), 'f', 1, 64)))
 }
 
-func marshalAppendRecord(row any) ([]byte, error) {
+// MarshalAppendRow encodes row as one JSON object using the same rules as
+// AppendStream.Send, AppendStream.TrySend, and pre-encoded Table.AppendNDJSON
+// input, including explicit float tokens for large float values. It does not
+// append a newline, returns ErrAppendRowInvalid when row does not encode to a
+// JSON object, and returns ErrAppendRowTooLarge above the append row size limit.
+func MarshalAppendRow(row any) ([]byte, error) {
 	payload, err := jsonv2.Marshal(row, appendRecordMarshalOptions)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrAppendRowInvalid, err)

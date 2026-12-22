@@ -419,6 +419,19 @@ func (literalAppendRow) MarshalJSON() ([]byte, error) {
 	return []byte(`{"custom":18022417839848888}`), nil
 }
 
+func TestMarshalAppendRow(t *testing.T) {
+	line, err := MarshalAppendRow(map[string]any{"id": 1, "value": 18022417839848888.0})
+	require.NoError(t, err)
+	require.Equal(t, `{"id":1,"value":18022417839848888.0}`, string(line))
+
+	_, err = MarshalAppendRow([]int{1})
+	require.ErrorIs(t, err, ErrAppendRowInvalid)
+	_, err = MarshalAppendRow(map[string]float64{"value": math.NaN()})
+	require.ErrorIs(t, err, ErrAppendRowInvalid)
+	_, err = MarshalAppendRow(map[string]string{"data": strings.Repeat("x", 8*1024*1024)})
+	require.ErrorIs(t, err, ErrAppendRowTooLarge)
+}
+
 func TestAppendStreamRejectsUnsendableRows(t *testing.T) {
 	stream := newTestAppendStream(t, AppendStreamOptions{}, func(*http.Request) (*http.Response, error) {
 		t.Error("invalid row was dispatched")
