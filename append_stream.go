@@ -757,32 +757,20 @@ const (
 var appendRecordMarshalOptions = jsonv2.JoinOptions(
 	json.DefaultOptionsV1(),
 	jsonv2.WithMarshalers(jsonv2.JoinMarshalers(
-		jsonv2.MarshalToFunc(marshalLargeFloat64),
-		jsonv2.MarshalToFunc(marshalLargeFloat32),
+		jsonv2.MarshalToFunc(marshalLargeFloat[float64]),
+		jsonv2.MarshalToFunc(marshalLargeFloat[float32]),
 	)),
 )
 
-func marshalLargeFloat64(enc *jsontext.Encoder, value float64) error {
-	magnitude := math.Abs(value)
-	if !(magnitude > largeFloatLowerBound && magnitude < largeFloatUpperBound) {
+func marshalLargeFloat[T float32 | float64](enc *jsontext.Encoder, value T) error {
+	if stringify, ok := jsonv2.GetOption(enc.Options(), jsonv2.StringifyNumbers); ok && stringify {
 		return errors.ErrUnsupported
 	}
-	return writeLargeFloatToken(enc, strconv.FormatFloat(value, 'f', 1, 64))
-}
-
-func marshalLargeFloat32(enc *jsontext.Encoder, value float32) error {
 	magnitude := math.Abs(float64(value))
 	if !(magnitude > largeFloatLowerBound && magnitude < largeFloatUpperBound) {
 		return errors.ErrUnsupported
 	}
-	return writeLargeFloatToken(enc, strconv.FormatFloat(float64(value), 'f', 1, 64))
-}
-
-func writeLargeFloatToken(enc *jsontext.Encoder, text string) error {
-	if stringify, ok := jsonv2.GetOption(enc.Options(), jsonv2.StringifyNumbers); ok && stringify {
-		return enc.WriteToken(jsontext.String(text))
-	}
-	return enc.WriteValue(jsontext.Value(text))
+	return enc.WriteValue(jsontext.Value(strconv.FormatFloat(float64(value), 'f', 1, 64)))
 }
 
 func marshalAppendRecord(row any) ([]byte, error) {

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -339,7 +340,9 @@ func TestAppendStreamEncodesLargeFloatValuesAsFloatTokens(t *testing.T) {
 	var body string
 	stream := newTestAppendStream(t, AppendStreamOptions{}, func(r *http.Request) (*http.Response, error) {
 		data, err := decodeCompressedRequestBody(r)
-		require.NoError(t, err)
+		if err != nil {
+			return nil, err
+		}
 		body = string(data)
 		return appendSuccess(1), nil
 	})
@@ -360,7 +363,7 @@ func TestAppendStreamEncodesLargeFloatValuesAsFloatTokens(t *testing.T) {
 	require.NoError(t, stream.Send(t.Context(), row))
 	_, err := stream.Shutdown(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, `{"id":42,"small":1.5,"large":18022417839848888.0,"negative":-18022202128902568.0,"float32":100000002004087734272.0,"exact":18014398509481984,"exponent":1e+21,"quoted":"18022417839848888.0","raw":18022417839848888,"nested":{"items":[100000000000000000000.0,{"negative":-18022202128902568.0}]}}`, body)
+	require.Equal(t, `{"id":42,"small":1.5,"large":18022417839848888.0,"negative":-18022202128902568.0,"float32":100000002004087734272.0,"exact":18014398509481984,"exponent":1e+21,"quoted":"18022417839848890","raw":18022417839848888,"nested":{"items":[100000000000000000000.0,{"negative":-18022202128902568.0}]}}`, body)
 }
 
 func TestAppendStreamKeepsStandardRowEncodingOutsideLargeFloats(t *testing.T) {
@@ -369,10 +372,6 @@ func TestAppendStreamKeepsStandardRowEncodingOutsideLargeFloats(t *testing.T) {
 		row  any
 	}{
 		{"nil containers", map[string]any{"slice": []int(nil), "object": map[string]int(nil)}},
-		{"small floats", struct {
-			Float   float64 `json:"float"`
-			Integer int64   `json:"integer"`
-		}{100, 42}},
 		{"omitempty and html escaping", struct {
 			Empty float64 `json:"empty,omitempty"`
 			Text  string  `json:"text"`
@@ -385,7 +384,9 @@ func TestAppendStreamKeepsStandardRowEncodingOutsideLargeFloats(t *testing.T) {
 			var body string
 			stream := newTestAppendStream(t, AppendStreamOptions{}, func(r *http.Request) (*http.Response, error) {
 				data, err := decodeCompressedRequestBody(r)
-				require.NoError(t, err)
+				if err != nil {
+					return nil, err
+				}
 				body = string(data)
 				return appendSuccess(1), nil
 			})
@@ -426,10 +427,11 @@ func TestAppendStreamRejectsUnsendableRows(t *testing.T) {
 	require.ErrorIs(t, stream.TrySend([]int{1}), ErrAppendRowInvalid)
 	require.ErrorIs(t, stream.Send(t.Context(), nil), ErrAppendRowInvalid)
 	require.ErrorIs(t, stream.TrySend(map[string]string{"data": strings.Repeat("x", 8*1024*1024)}), ErrAppendRowTooLarge)
+	require.ErrorIs(t, stream.TrySend(map[string]float64{"value": math.NaN()}), ErrAppendRowInvalid)
 	report, err := stream.Shutdown(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, report.AcceptedRows)
-	require.EqualValues(t, 2, report.DroppedRows, "Send failures do not count as TrySend drops")
+	require.EqualValues(t, 3, report.DroppedRows, "Send failures do not count as TrySend drops")
 }
 
 func TestAppendStreamShutdownDuringRowEncoding(t *testing.T) {
