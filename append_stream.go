@@ -20,8 +20,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -399,10 +403,10 @@ type AppendStream struct {
 	shared appendSharedState
 }
 
-// Send serializes row with encoding/json and admits it, waiting for bounded
-// local capacity. Row may be a typed struct or any other value that encodes as
-// one top-level JSON object. Success does not validate the destination table
-// schema or confirm a remote commit.
+// Send serializes row as a JSON object with Go encoding/json semantics and
+// admits it, waiting for bounded local capacity. Row may be a typed struct or
+// any other value that encodes as one top-level JSON object. Success does not
+// validate the destination table schema or confirm a remote commit.
 func (s *AppendStream) Send(ctx context.Context, row any) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -410,7 +414,7 @@ func (s *AppendStream) Send(ctx context.Context, row any) error {
 	if err := s.checkOpen(); err != nil {
 		return err
 	}
-	payload, err := marshalAppendRecord(row)
+	payload, err := MarshalAppendRow(row)
 	if err != nil {
 		return newError(ErrorKindAppendRowsFailed, err.Error(), err)
 	}
@@ -455,8 +459,9 @@ func (s *AppendStream) Send(ctx context.Context, row any) error {
 	return nil
 }
 
-// TrySend serializes row with encoding/json and attempts local admission
-// without waiting for capacity. Row must encode as one top-level JSON object.
+// TrySend serializes row as a JSON object with Go encoding/json semantics and
+// attempts local admission without waiting for capacity. Row must encode as one
+// top-level JSON object.
 // Success does not validate the destination table schema or confirm a remote
 // commit.
 func (s *AppendStream) TrySend(row any) error {
@@ -464,7 +469,7 @@ func (s *AppendStream) TrySend(row any) error {
 		s.noteDrop(appendDropClosed)
 		return err
 	}
-	payload, err := marshalAppendRecord(row)
+	payload, err := MarshalAppendRow(row)
 	if err != nil {
 		if errors.Is(err, ErrAppendRowTooLarge) {
 			s.noteDrop(appendDropRowTooLarge)
@@ -744,8 +749,37 @@ func (s *AppendStream) finishTerminal(report AppendDeliveryReport, err error, st
 	close(s.terminalDone)
 }
 
-func marshalAppendRecord(row any) ([]byte, error) {
-	payload, err := json.Marshal(row)
+const (
+	largeFloatLowerBound = 1 << 54
+	largeFloatUpperBound = 1e21
+)
+
+var appendRecordMarshalOptions = jsonv2.JoinOptions(
+	json.DefaultOptionsV1(),
+	jsonv2.WithMarshalers(jsonv2.JoinMarshalers(
+		jsonv2.MarshalToFunc(marshalLargeFloat[float64]),
+		jsonv2.MarshalToFunc(marshalLargeFloat[float32]),
+	)),
+)
+
+func marshalLargeFloat[T float32 | float64](enc *jsontext.Encoder, value T) error {
+	if stringify, ok := jsonv2.GetOption(enc.Options(), jsonv2.StringifyNumbers); ok && stringify {
+		return errors.ErrUnsupported
+	}
+	magnitude := math.Abs(float64(value))
+	if !(magnitude > largeFloatLowerBound && magnitude < largeFloatUpperBound) {
+		return errors.ErrUnsupported
+	}
+	return enc.WriteValue(jsontext.Value(strconv.FormatFloat(float64(value), 'f', 1, 64)))
+}
+
+// MarshalAppendRow encodes row as one JSON object using the same rules as
+// AppendStream.Send and AppendStream.TrySend, for preparing Table.AppendNDJSON
+// input, including explicit float tokens for large float values. It does not
+// append a newline, returns ErrAppendRowInvalid when row does not encode to a
+// JSON object, and returns ErrAppendRowTooLarge above the append row size limit.
+func MarshalAppendRow(row any) ([]byte, error) {
+	payload, err := jsonv2.Marshal(row, appendRecordMarshalOptions)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrAppendRowInvalid, err)
 	}

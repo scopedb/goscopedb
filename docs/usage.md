@@ -261,6 +261,6 @@ if err != nil {
 fmt.Println("committed rows:", result.NumRowsInserted)
 ```
 
-One request supports up to 8 MiB of uncompressed NDJSON and 200,000 rows. Direct appends do not split oversized input or retry; the caller owns that request boundary.
+One request supports up to 8 MiB of uncompressed NDJSON and 200,000 rows. Direct appends do not split oversized input or retry; the caller owns that request boundary. When rows start as Go values, encode each line with `MarshalAppendRow` so numeric encoding matches `Send`.
 
 See [row encoding](writes.md#row-encoding) for column types and numeric boundaries.

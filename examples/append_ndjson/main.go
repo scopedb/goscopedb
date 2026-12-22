@@ -20,7 +20,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -67,11 +66,13 @@ func run(ctx context.Context) error {
 	}
 
 	var ndjson bytes.Buffer
-	encoder := json.NewEncoder(&ndjson)
 	for _, row := range rows {
-		if err := encoder.Encode(row); err != nil {
+		line, err := scopedb.MarshalAppendRow(row)
+		if err != nil {
 			return err
 		}
+		ndjson.Write(line)
+		ndjson.WriteByte('\n')
 	}
 
 	result, err := table.AppendNDJSON(ctx, ndjson.Bytes())
