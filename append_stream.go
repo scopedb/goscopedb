@@ -774,7 +774,7 @@ func marshalLargeFloat[T float32 | float64](enc *jsontext.Encoder, value T) erro
 }
 
 // MarshalAppendRow encodes row as one JSON object using the same rules as
-// AppendStream.Send, AppendStream.TrySend, and pre-encoded Table.AppendNDJSON
+// AppendStream.Send and AppendStream.TrySend, for preparing Table.AppendNDJSON
 // input, including explicit float tokens for large float values. It does not
 // append a newline, returns ErrAppendRowInvalid when row does not encode to a
 // JSON object, and returns ErrAppendRowTooLarge above the append row size limit.

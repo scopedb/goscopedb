@@ -6,7 +6,7 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ### New Features
 
-* Add `MarshalAppendRow` to encode a Go value as one JSON object with the same rules as `AppendStream.Send`, `AppendStream.TrySend`, and pre-encoded `Table.AppendNDJSON` input, including explicit float tokens for large float values.
+* Add `MarshalAppendRow` to encode a Go value as one JSON object using the same rules as `AppendStream.Send` and `AppendStream.TrySend`, for preparing `Table.AppendNDJSON` input, including explicit float tokens for large float values.
 
 ### Bug Fixes
 
