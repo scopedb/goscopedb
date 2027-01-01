@@ -78,7 +78,7 @@ func TestAppendFailureClassification(t *testing.T) {
 		{"schema rejection", 400, `{"error":{"code":"bad_request","message":"invalid integer","details":{"reason":"schema"}}}`, false, AppendOutcomeFailed, false},
 		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"missing credentials"}}`, false, AppendOutcomeFailed, false},
 		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, false, AppendOutcomeFailed, false},
-		{"explicit unknown", 503, `{"error":{"code":"service_unavailable","message":"unavailable","retryable":true}}`, false, AppendOutcomeAmbiguous, false},
+		{"explicit unknown", 503, `{"error":{"code":"service_unavailable","message":"unavailable"}}`, false, AppendOutcomeAmbiguous, false},
 		{"legacy unwrapped envelope", 400, `{"code":"bad_request","message":"bad"}`, false, AppendOutcomeAmbiguous, false},
 		{"rate limit without details", 429, "too many requests", false, AppendOutcomeAmbiguous, false},
 		{"interrupted rejection", 401, "", true, AppendOutcomeAmbiguous, false},

@@ -166,8 +166,8 @@ func (c *Client) catalogRequest(ctx context.Context, method string, resource []s
 	resp, err := c.do(req)
 	if err != nil {
 		failure := newResponseError(resp, ErrorKindCatalogFailed, "catalog request failed", err)
+		failure.Retryable = !writing && resp == nil && !errors.Is(err, context.Canceled)
 		if writing {
-			failure.Retryable = false
 			failure.CatalogOutcome = CatalogMutationUnknown
 			failure.Message = "catalog mutation could not be confirmed"
 			failure.WriteDetails = writeErrorDetails(err)
@@ -182,8 +182,8 @@ func (c *Client) catalogRequest(ctx context.Context, method string, resource []s
 	body, err := readResponseBody(resp.Body, maxBytes)
 	if err != nil {
 		failure := newResponseError(resp, ErrorKindCatalogFailed, "failed to read catalog response", err)
+		failure.Retryable = !writing && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrResponseTooLarge)
 		if writing {
-			failure.Retryable = false
 			failure.WriteDetails = writeErrorDetails(err)
 			failure = failure.withWriteContext(req.Context())
 			failure.CatalogOutcome = CatalogMutationUnknown
@@ -191,16 +191,14 @@ func (c *Client) catalogRequest(ctx context.Context, method string, resource []s
 		return nil, nil, failure
 	}
 	if resp.StatusCode != http.StatusOK {
-		failure, payload := decodeResponseError(resp, body, ErrorKindCatalogFailed)
-		// A failed write is not necessarily safe to replay, even for a transient HTTP status.
+		failure, valid := decodeResponseError(resp, body, ErrorKindCatalogFailed)
+		failure.Retryable = valid && failure.Retryable
 		if writing {
-			failure.Retryable = false
-			failure.CatalogOutcome = CatalogMutationUnknown
-			if payload.valid && resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
+			if valid && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
 				failure.CatalogOutcome = CatalogMutationRejected
-				if resp.StatusCode == http.StatusTooManyRequests && (failure.ServerRetryable == nil || *failure.ServerRetryable) {
-					failure.Retryable = true
-				}
+			} else {
+				failure.CatalogOutcome = CatalogMutationUnknown
+				failure.Retryable = false
 			}
 		}
 		return nil, nil, c.redactError(failure)

@@ -277,8 +277,8 @@ func readStatementResponse(resp *http.Response, expectedID *string, mismatchMess
 		)
 	}
 	if !accepted {
-		failure, payload := decodeResponseError(resp, data, ErrorKindUnexpected)
-		return nil, payload.valid, failure
+		failure, valid := decodeResponseError(resp, data, ErrorKindUnexpected)
+		return nil, valid, failure
 	}
 
 	var stmtResp statementResponse

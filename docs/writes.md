@@ -70,7 +70,7 @@ if err != nil {
 // Send rows, then call Shutdown and inspect its report and error.
 ```
 
-Opt-in replay covers transient ambiguous failures. It does not override client timeouts or cancellations after connection acquisition, explicit server retry refusal, or the delivery budget. A later success confirms at least one copy; a later definite failure cannot resolve an earlier ambiguous attempt. Avoid wrapping a retrying stream in another retry loop.
+Opt-in replay covers transient ambiguous failures. It does not override client timeouts or cancellations after connection acquisition or the delivery budget. A later success confirms at least one copy; a later definite failure cannot resolve an earlier ambiguous attempt. Avoid wrapping a retrying stream in another retry loop.
 
 ## Delivery reports
 

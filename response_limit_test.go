@@ -43,7 +43,7 @@ func TestOversizedResponsesBoundReadsAndRetainedErrors(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			// The prefix remains valid JSON if the oversized whitespace is cut,
 			// but must not be trusted as a complete acknowledgement.
-			prefix := `{"error":{"code":"too_many_requests","message":"server rejected","retryable":true}}`
+			prefix := `{"error":{"code":"too_many_requests","message":"server rejected"}}`
 			if test.name == "table stats" {
 				prefix = `{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":0}`
 			} else if test.status == http.StatusOK {

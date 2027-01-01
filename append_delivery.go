@@ -138,9 +138,6 @@ func (s *AppendStream) shouldRetryAppend(err error) bool {
 	if !ok || failure.AppendDetails == nil {
 		return false
 	}
-	if failure.ServerRetryable != nil && !*failure.ServerRetryable {
-		return false
-	}
 	if failure.AppendDetails.Status == AppendOutcomeFailed {
 		return failure.Retryable
 	}

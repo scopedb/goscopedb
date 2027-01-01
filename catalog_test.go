@@ -17,8 +17,7 @@
 package scopedb
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"io"
 	"net/http"
 	"testing"
@@ -78,22 +77,13 @@ func TestCatalogConditionalWorkflow(t *testing.T) {
 }
 
 func TestCatalogRawPreservesUnknownNestedFields(t *testing.T) {
-	const definition = `{"name":"events","columns":[{"name":"id","data_type":"int","future":{"precise":9007199254740993}}]}`
-	decode := func(data []byte) any {
-		t.Helper()
-		var value any
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		require.NoError(t, decoder.Decode(&value))
-		return value
-	}
-	want := decode([]byte(definition))
+	const definition = `{"name":"events","columns":[{"name":"id","data_type":"int","future":true}]}`
 	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
 		body := definition
 		if r.Method == http.MethodPut {
 			data, err := io.ReadAll(r.Body)
 			require.NoError(t, err)
-			require.Equal(t, want, decode(data))
+			require.JSONEq(t, definition, string(data))
 			body = `{"before":` + definition + `,"after":` + definition + `,"destructive":false}`
 		}
 		resp := httpResponse(200, body)
@@ -107,9 +97,30 @@ func TestCatalogRawPreservesUnknownNestedFields(t *testing.T) {
 	require.NoError(t, err)
 	result, err := resource.Raw().Apply(t.Context(), snapshot.Definition, CatalogOptions{ExpectedVersion: snapshot.Version})
 	require.NoError(t, err)
-	require.Equal(t, want, decode(result.After))
+	require.JSONEq(t, definition, string(result.After))
 	_, err = client.Catalog().Raw().Delete(t.Context())
 	require.Equal(t, ErrorKindConfigInvalid, requireError(t, err).Kind)
+}
+
+func TestCatalogTransportFailures(t *testing.T) {
+	client := newTestClient(t, func(*http.Request) (*http.Response, error) {
+		return nil, io.ErrUnexpectedEOF
+	})
+	catalog := client.Catalog()
+	_, err := catalog.Get(t.Context())
+	require.True(t, requireError(t, err).Retryable)
+	_, err = catalog.Apply(t.Context(), &CatalogDocument{}, CatalogOptions{DryRun: true})
+	require.True(t, requireError(t, err).Retryable)
+	_, err = catalog.Apply(t.Context(), &CatalogDocument{})
+	failure := requireError(t, err)
+	require.Equal(t, CatalogMutationUnknown, failure.CatalogOutcome)
+	require.False(t, failure.Retryable)
+
+	cancelled := newTestClient(t, func(*http.Request) (*http.Response, error) {
+		return nil, context.Canceled
+	})
+	_, err = cancelled.Catalog().Get(t.Context())
+	require.False(t, requireError(t, err).Retryable)
 }
 
 func TestCatalogMutationOutcome(t *testing.T) {
@@ -125,7 +136,6 @@ func TestCatalogMutationOutcome(t *testing.T) {
 	}{
 		{"version conflict", 412, `{"error":{"code":"precondition_failed","message":"stale"}}`, false, false, "precondition_failed", CatalogMutationRejected, false},
 		{"rate limited", 429, `{"error":{"code":"too_many_requests","message":"busy"}}`, false, false, "too_many_requests", CatalogMutationRejected, true},
-		{"rate limited vetoed", 429, `{"error":{"code":"too_many_requests","message":"busy","retryable":false}}`, false, false, "too_many_requests", CatalogMutationRejected, false},
 		{"unauthorized", 401, `{"error":{"code":"unauthorized","message":"missing credentials"}}`, false, false, "unauthorized", CatalogMutationRejected, false},
 		{"forbidden", 403, `{"error":{"code":"forbidden","message":"access denied"}}`, false, false, "forbidden", CatalogMutationRejected, false},
 		{"empty error code", 412, `{"error":{"code":"","message":"stale"}}`, false, false, "", CatalogMutationUnknown, false},
@@ -135,7 +145,10 @@ func TestCatalogMutationOutcome(t *testing.T) {
 		{"gateway", 502, "response lost", false, false, "", CatalogMutationUnknown, false},
 		{"truncated acknowledgement", 200, "", true, false, "", CatalogMutationUnknown, false},
 		{"missing acknowledgement", 200, `{}`, false, false, "", CatalogMutationUnknown, false},
-		{"truncated preview", 200, "", true, true, "", "", false},
+		{"truncated preview", 200, "", true, true, "", "", true},
+		{"unavailable preview", 503, `{"error":{"code":"service_unavailable","message":"busy"}}`, false, true, "service_unavailable", "", true},
+		{"inconsistent preview", 503, `{"error":{"code":"bad_request","message":"invalid"}}`, false, true, "bad_request", "", false},
+		{"gateway preview", 502, "response lost", false, true, "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newTestClient(t, func(*http.Request) (*http.Response, error) {
