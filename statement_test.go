@@ -717,7 +717,7 @@ func TestStatementSlimCancelDuringWait(t *testing.T) {
 				close(started)
 				<-release
 				if tc.status == 503 {
-					return httpResponse(503, `{"message":"unavailable"}`), nil
+					return httpResponse(503, `{"error":{"code":"service_unavailable","message":"unavailable"}}`), nil
 				}
 				return httpResponse(200, statementJSON(id, "running", "")), nil
 			})
