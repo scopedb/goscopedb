@@ -11,7 +11,7 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 ### Bug Fixes
 
 * Classify HTTP 413 `payload_too_large` as a rejected append. Reduce the batch size before resubmitting.
-* Mark interrupted Catalog reads and previews as retryable. Suppress retries for invalid HTTP error responses and writes with unknown outcomes.
+* Mark interrupted statement reads, cancellation requests, Catalog reads, and previews as retryable. Suppress retries for malformed HTTP errors and writes with unknown outcomes.
 
 ## v0.12.0 (2026-12-22)
 

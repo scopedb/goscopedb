@@ -172,7 +172,14 @@ func decodeResponseError(resp *http.Response, body []byte, kind ErrorKind) (*Err
 	failure.RequestID = cmp.Or(payload.RequestID, requestID, failure.RequestID)
 	valid := validID && payload.Message != nil && resp.StatusCode >= 400 && resp.StatusCode < 600 &&
 		validHTTPErrorCode(payload.Code, resp.StatusCode)
+	failure.Retryable = valid && failure.IsTransient()
 	return failure, valid
+}
+
+func responseReadError(resp *http.Response, kind ErrorKind, message string, cause error) *Error {
+	failure := newResponseError(resp, kind, message, cause)
+	failure.Retryable = !errors.Is(cause, context.Canceled) && !errors.Is(cause, ErrResponseTooLarge)
+	return failure
 }
 
 func newResponseError(
@@ -193,9 +200,7 @@ func newResponseError(
 		HTTPStatus: resp.StatusCode,
 		RequestID:  resp.Header.Get("X-Request-ID"),
 		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
-		Retryable: resp.StatusCode == http.StatusRequestTimeout ||
-			resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
-		cause: cause,
+		cause:      cause,
 	}
 }
 

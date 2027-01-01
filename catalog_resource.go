@@ -181,9 +181,9 @@ func (c *Client) catalogRequest(ctx context.Context, method string, resource []s
 	}
 	body, err := readResponseBody(resp.Body, maxBytes)
 	if err != nil {
-		failure := newResponseError(resp, ErrorKindCatalogFailed, "failed to read catalog response", err)
-		failure.Retryable = !writing && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrResponseTooLarge)
+		failure := responseReadError(resp, ErrorKindCatalogFailed, "failed to read catalog response", err)
 		if writing {
+			failure.Retryable = false
 			failure.WriteDetails = writeErrorDetails(err)
 			failure = failure.withWriteContext(req.Context())
 			failure.CatalogOutcome = CatalogMutationUnknown
@@ -192,7 +192,6 @@ func (c *Client) catalogRequest(ctx context.Context, method string, resource []s
 	}
 	if resp.StatusCode != http.StatusOK {
 		failure, valid := decodeResponseError(resp, body, ErrorKindCatalogFailed)
-		failure.Retryable = valid && failure.Retryable
 		if writing {
 			if valid && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
 				failure.CatalogOutcome = CatalogMutationRejected

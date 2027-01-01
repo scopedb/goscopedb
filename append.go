@@ -242,7 +242,6 @@ func appendDefiniteFailure(message string) *Error {
 
 func appendAmbiguousError(message string, cause error, resp *http.Response) *Error {
 	err := newResponseError(resp, ErrorKindAppendRowsFailed, message, cause)
-	err.Retryable = false
 	err.AppendDetails = &AppendErrorDetails{Status: AppendOutcomeAmbiguous}
 	err.WriteDetails = writeErrorDetails(cause)
 	return err

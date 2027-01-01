@@ -19,6 +19,7 @@ package scopedb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -128,7 +129,6 @@ func (c *Client) submitStatement(ctx context.Context, request *statementRequest)
 	if err != nil {
 		failure := statementError(newResponseError(resp, ErrorKindUnexpected, err.Error(), err), nil)
 		failure.Code = statementSubmissionOutcomeUnknownCode
-		failure.Retryable = false
 		return nil, c.redactError(failure)
 	}
 	defer closeResponseBody(resp.Body)
@@ -163,7 +163,7 @@ func (c *Client) fetchStatement(ctx context.Context, id string) (*statementRespo
 	}
 	resp, err := c.do(request)
 	if err != nil {
-		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		return nil, statementRequestError(resp, err)
 	}
 	defer closeResponseBody(resp.Body)
 	result, _, err := readStatementResponse(resp, &id, "statement response ID does not match handle", false)
@@ -187,7 +187,7 @@ func (c *Client) hydrateChunkedResponse(ctx context.Context, id string, manifest
 		}
 		resp, err := c.do(req)
 		if err != nil {
-			return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+			return nil, statementRequestError(resp, err)
 		}
 		accepted := resp.StatusCode == http.StatusOK
 		maxBytes := 0
@@ -197,7 +197,7 @@ func (c *Client) hydrateChunkedResponse(ctx context.Context, id string, manifest
 		data, err := readResponseBody(resp.Body, maxBytes)
 		closeResponseBody(resp.Body)
 		if err != nil {
-			return nil, newResponseError(resp, ErrorKindUnexpected, "failed to read statement chunk", err)
+			return nil, responseReadError(resp, ErrorKindUnexpected, "failed to read statement chunk", err)
 		}
 		if !accepted {
 			failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
@@ -232,13 +232,13 @@ func (c *Client) cancelStatement(ctx context.Context, statementID string) (*Stat
 	}
 	resp, err := c.do(req)
 	if err != nil {
-		return nil, newResponseError(resp, ErrorKindUnexpected, err.Error(), err)
+		return nil, statementRequestError(resp, err)
 	}
 	defer closeResponseBody(resp.Body)
 	accepted := resp.StatusCode == http.StatusOK
 	data, err := readResponseBody(resp.Body, maxDiagnosticBodyBytes)
 	if err != nil {
-		return nil, newResponseError(resp, ErrorKindUnexpected, "failed to read cancel response", err)
+		return nil, responseReadError(resp, ErrorKindUnexpected, "failed to read cancel response", err)
 	}
 	if !accepted {
 		failure, _ := decodeResponseError(resp, data, ErrorKindUnexpected)
@@ -261,6 +261,12 @@ func (c *Client) cancelStatement(ctx context.Context, statementID string) (*Stat
 	return &StatementCancelResult{ID: wire.ID, Status: wire.Status}, nil
 }
 
+func statementRequestError(resp *http.Response, cause error) *Error {
+	failure := newResponseError(resp, ErrorKindUnexpected, cause.Error(), cause)
+	failure.Retryable = resp == nil && !errors.Is(cause, context.Canceled)
+	return failure
+}
+
 func readStatementResponse(resp *http.Response, expectedID *string, mismatchMessage string, submit bool) (*statementResponse, bool, error) {
 	accepted := resp.StatusCode == http.StatusOK || (submit && resp.StatusCode == http.StatusAccepted)
 	maxBytes := 0
@@ -269,7 +275,7 @@ func readStatementResponse(resp *http.Response, expectedID *string, mismatchMess
 	}
 	data, err := readResponseBody(resp.Body, maxBytes)
 	if err != nil {
-		return nil, false, newResponseError(
+		return nil, false, responseReadError(
 			resp,
 			ErrorKindUnexpected,
 			"failed to read statement response",
