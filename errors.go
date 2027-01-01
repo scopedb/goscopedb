@@ -85,10 +85,6 @@ type Error struct {
 	HTTPStatus int
 	RequestID  string
 	RetryAfter time.Duration
-	// ServerRetryable preserves the server hint independently of safe replay policy.
-	// A valid false hint at either envelope level takes precedence over true,
-	// even when other diagnostic fields are malformed.
-	ServerRetryable *bool
 	// CatalogOutcome is empty for reads, dry runs, and local validation failures.
 	CatalogOutcome CatalogMutationOutcome
 	// Retryable classifies temporary failures. After successful submission,
@@ -164,7 +160,7 @@ func (e *Error) matchesStatusAndCode(status int, code string) bool {
 // A transient failure on an ambiguous mutation is not automatically safe to replay;
 // check Retryable and AppendDetails/CatalogOutcome before repeating the same call.
 func (e *Error) IsTransient() bool {
-	if e == nil || (e.ServerRetryable != nil && !*e.ServerRetryable) {
+	if e == nil {
 		return false
 	}
 	return e.Retryable || e.HTTPStatus == http.StatusRequestTimeout || e.HTTPStatus == http.StatusTooManyRequests || e.HTTPStatus >= 500 || (e.WriteDetails != nil && e.WriteDetails.Reason == WriteErrorReasonTimeout)

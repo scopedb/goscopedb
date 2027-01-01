@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -134,14 +135,17 @@ func TestStatementChunkedEmpty(t *testing.T) {
 
 func TestStatementChunkFailures(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
+		name      string
+		status    int
+		body      string
+		retryable bool
 	}{
-		{"count", 200, `{"rows":[]}`},
-		{"width", 200, `{"rows":[["1","2"]]}`},
-		{"rate limited", 429, `{"code":"busy","message":"try again","retryable":true}`},
-		{"unavailable", 503, `{"code":"unavailable","message":"try again","retryable":true}`},
+		{"count", 200, `{"rows":[]}`, false},
+		{"width", 200, `{"rows":[["1","2"]]}`, false},
+		{"rate limited", 429, `{"error":{"code":"too_many_requests","message":"try again"}}`, true},
+		{"unavailable", 503, `{"error":{"code":"service_unavailable","message":"try again"}}`, true},
+		{"mismatched code", 503, `{"error":{"code":"bad_request","message":"invalid"}}`, false},
+		{"gateway", 502, "Bad Gateway", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := uuid.NewString()
@@ -164,7 +168,7 @@ func TestStatementChunkFailures(t *testing.T) {
 			_, err = handle.Wait(t.Context())
 			failure := requireError(t, err)
 			require.Equal(t, id, *failure.StatementID)
-			require.Equal(t, tc.status != 200, failure.Retryable)
+			require.Equal(t, tc.retryable, failure.Retryable)
 			require.Nil(t, handle.Snapshot())
 			result, err := handle.Wait(t.Context())
 			require.NoError(t, err)
@@ -224,7 +228,7 @@ func TestStatementResumesWithoutResubmission(t *testing.T) {
 				require.Equal(t, "", r.URL.RawQuery)
 				polls++
 				if polls == 1 {
-					resp := httpResponse(503, `{"error":{"code":"service_unavailable","message":"poll failed","retryable":true,"details":{"phase":"poll"}}}`)
+					resp := httpResponse(503, `{"error":{"code":"service_unavailable","message":"poll failed","details":{"phase":"poll"}}}`)
 					resp.Header.Set("X-Request-ID", "poll-request")
 					resp.Header.Set("Retry-After", "2")
 					return resp, nil
@@ -341,16 +345,14 @@ func TestStatementSubmissionOutcome(t *testing.T) {
 		{name: "unexpected no content", status: 204, code: "statement_submission_outcome_unknown"},
 		{name: "uncoded 429", status: 429, body: `{"error":{"message":"busy"}}`, code: "statement_submission_outcome_unknown"},
 		{name: "empty-code 429", status: 429, body: `{"error":{"code":"","message":"busy"}}`, code: "statement_submission_outcome_unknown"},
-		{name: "request timeout", status: 408, body: `{"error":{"code":"request_timeout","message":"timeout","retryable":true}}`, code: "request_timeout"},
+		{name: "request timeout", status: 408, body: `{"error":{"code":"request_timeout","message":"timeout"}}`, code: "request_timeout"},
 		{name: "bad request", status: 400, body: `{"error":{"code":"bad_request","message":"invalid"}}`, code: "bad_request"},
 		{name: "unauthorized", status: 401, body: `{"error":{"code":"unauthorized","message":"missing credentials"}}`, code: "unauthorized"},
 		{name: "forbidden", status: 403, body: `{"error":{"code":"forbidden","message":"access denied"}}`, code: "forbidden"},
 		{name: "unfollowed redirect", status: 307, body: "", code: "statement_submission_outcome_unknown"},
-		{name: "coded server error", status: 503, body: `{"error":{"code":"service_unavailable","message":"busy","retryable":true}}`, code: "service_unavailable", retryable: false},
-		{name: "confirmed rejection", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected","retryable":true}}`, code: "too_many_requests", retryable: true},
-		{name: "outer retry refusal", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected","retryable":true},"retryable":false}`, code: "too_many_requests", retryable: false},
+		{name: "coded server error", status: 503, body: `{"error":{"code":"service_unavailable","message":"busy"}}`, code: "service_unavailable", retryable: false},
+		{name: "confirmed rejection", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected"}}`, code: "too_many_requests", retryable: true},
 		{name: "invalid 429 envelope", status: 429, body: `{"error":{"code":"bad_request","message":"rejected"}}`, code: "statement_submission_outcome_unknown", retryable: false},
-		{name: "malformed outer 429 envelope", status: 429, body: `{"error":{"code":"too_many_requests","message":"rejected"},"retryable":"false"}`, code: "statement_submission_outcome_unknown", retryable: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
@@ -392,6 +394,23 @@ func TestStatementSubmissionOutcome(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStatementReadInterrupted(t *testing.T) {
+	id := uuid.NewString()
+	client := newTestClient(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: errorReadCloser{io.ErrUnexpectedEOF}}, nil
+	})
+	handle := client.StatementHandle(id)
+	_, err := handle.Refresh(t.Context())
+	require.True(t, requireError(t, err).Retryable)
+	_, err = handle.Cancel(t.Context())
+	require.True(t, requireError(t, err).Retryable)
+	_, err = client.Statement("SELECT 1").Submit(t.Context())
+	require.False(t, requireError(t, err).Retryable)
 }
 
 func TestStatementLocalCancellationPreservesRecoveryID(t *testing.T) {
@@ -698,7 +717,7 @@ func TestStatementSlimCancelDuringWait(t *testing.T) {
 				close(started)
 				<-release
 				if tc.status == 503 {
-					return httpResponse(503, `{"message":"unavailable"}`), nil
+					return httpResponse(503, `{"error":{"code":"service_unavailable","message":"unavailable"}}`), nil
 				}
 				return httpResponse(200, statementJSON(id, "running", "")), nil
 			})
@@ -797,8 +816,7 @@ func TestErrorTypedViewsAndHelpers(t *testing.T) {
 		require.True(t, (&Error{HTTPStatus: 409, Code: "conflict"}).IsConflict())
 		require.False(t, (&Error{HTTPStatus: 409, Code: "precondition_failed"}).IsConflict())
 		require.True(t, (&Error{HTTPStatus: 503}).IsTransient())
-		retryable := false
-		require.False(t, (&Error{HTTPStatus: 429, ServerRetryable: &retryable}).IsTransient())
+		require.True(t, (&Error{HTTPStatus: 429}).IsTransient())
 		require.False(t, (&Error{WriteDetails: &WriteErrorDetails{Reason: WriteErrorReasonCancelled}}).IsTransient())
 		require.True(t, (&Error{WriteDetails: &WriteErrorDetails{Reason: WriteErrorReasonTimeout}}).IsTransient())
 

@@ -242,7 +242,6 @@ func appendDefiniteFailure(message string) *Error {
 
 func appendAmbiguousError(message string, cause error, resp *http.Response) *Error {
 	err := newResponseError(resp, ErrorKindAppendRowsFailed, message, cause)
-	err.Retryable = false
 	err.AppendDetails = &AppendErrorDetails{Status: AppendOutcomeAmbiguous}
 	err.WriteDetails = writeErrorDetails(cause)
 	return err
@@ -250,13 +249,12 @@ func appendAmbiguousError(message string, cause error, resp *http.Response) *Err
 
 // decodeAppendError keeps certainty separate from status-based retry hints.
 func decodeAppendError(resp *http.Response, body []byte) *Error {
-	failure, payload := decodeResponseError(resp, body, ErrorKindAppendRowsFailed)
+	failure, valid := decodeResponseError(resp, body, ErrorKindAppendRowsFailed)
 	status := AppendOutcomeAmbiguous
-	if payload.valid && resp.StatusCode < 500 {
+	if valid && resp.StatusCode < 500 {
 		status = AppendOutcomeFailed
 	}
 	failure.AppendDetails = &AppendErrorDetails{Status: status}
-	failure.Retryable = payload.valid && status == AppendOutcomeFailed &&
-		resp.StatusCode == http.StatusTooManyRequests && (payload.Retryable == nil || *payload.Retryable)
+	failure.Retryable = valid && resp.StatusCode == http.StatusTooManyRequests
 	return failure
 }

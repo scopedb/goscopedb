@@ -48,8 +48,9 @@ func appendSuccess(rows int) *http.Response {
 	return httpResponse(200, fmt.Sprintf(`{"num_rows_inserted":%d}`, rows))
 }
 
-func appendFailure(status int, retryable bool) *http.Response {
-	return httpResponse(status, fmt.Sprintf(`{"error":{"code":"append_failed","message":"append failed","retryable":%t,"details":{"reason":"invalid integer"}}}`, retryable))
+func appendFailure(status int) *http.Response {
+	code := map[int]string{400: "bad_request", 401: "unauthorized", 429: "too_many_requests", 503: "service_unavailable"}[status]
+	return httpResponse(status, fmt.Sprintf(`{"error":{"code":%q,"message":"append failed","details":{"reason":"test"}}}`, code))
 }
 
 func TestAppendStreamBatchBoundaries(t *testing.T) {
@@ -146,7 +147,7 @@ func TestAppendStreamFlushAccountsOnlyItsPrefix(t *testing.T) {
 					calls++
 					<-release
 					if mode == "stop on failure" {
-						return appendFailure(422, false), nil
+						return appendFailure(400), nil
 					}
 					return appendSuccess(1), nil
 				})
@@ -199,7 +200,7 @@ func TestAppendStreamFailurePoliciesAndDiagnosticOwnership(t *testing.T) {
 					<-release
 					calls++
 					if calls == 1 {
-						return appendFailure(422, false), nil
+						return appendFailure(400), nil
 					}
 					return appendSuccess(1), nil
 				})
@@ -219,7 +220,7 @@ func TestAppendStreamFailurePoliciesAndDiagnosticOwnership(t *testing.T) {
 					require.EqualValues(t, 1, report.FailedRows)
 				}
 				failure := stream.Stats().LastFailure
-				require.Equal(t, "append_failed", failure.Code)
+				require.Equal(t, "bad_request", failure.Code)
 				failure.Details[0] = '['
 				require.True(t, json.Valid(stream.Stats().LastFailure.Details))
 				require.Zero(t, stream.Stats().PendingBytes)
@@ -244,10 +245,10 @@ func TestAppendStreamConcurrencyAndShutdownSettlement(t *testing.T) {
 			}
 			if strings.Contains(string(body), `"id":0`) {
 				<-rejected
-				return appendFailure(422, false), nil
+				return appendFailure(400), nil
 			}
 			<-unknown
-			return appendFailure(503, true), nil
+			return appendFailure(503), nil
 		})
 		for id := range 3 {
 			require.NoError(t, stream.Send(t.Context(), map[string]int{"id": id}))

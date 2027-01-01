@@ -96,69 +96,6 @@ func readResponseBody(body io.Reader, maxBytes int) ([]byte, error) {
 	return data, err
 }
 
-type decodedErrorEnvelope struct {
-	Code      *string         `json:"code"`
-	Message   *string         `json:"message"`
-	RequestID string          `json:"request_id"`
-	Retryable *bool           `json:"-"`
-	Details   json.RawMessage `json:"details"`
-	parsed    bool
-	valid     bool
-}
-
-func parseErrorEnvelope(resp *http.Response, body []byte) decodedErrorEnvelope {
-	var envelope map[string]json.RawMessage
-	parsedMap := json.Unmarshal(body, &envelope) == nil && envelope != nil
-	nested, hasError := envelope["error"]
-	var fields map[string]json.RawMessage
-	if hasError && json.Unmarshal(nested, &fields) != nil {
-		fields = nil
-	}
-	var payload decodedErrorEnvelope
-	payload.parsed = parsedMap && hasError && fields != nil &&
-		json.Unmarshal(nested, &payload) == nil
-	// Retry refusal remains meaningful even when other diagnostic fields are invalid.
-	var retryValid bool
-	payload.Retryable, retryValid = decodeRetryHint(fields["retryable"])
-	payload.parsed = payload.parsed && retryValid
-	outerValid := true
-	if parsedMap {
-		if rawRequestID, ok := envelope["request_id"]; ok {
-			var requestID string
-			if json.Unmarshal(rawRequestID, &requestID) == nil {
-				payload.RequestID = cmp.Or(payload.RequestID, requestID)
-			} else {
-				outerValid = false
-			}
-		}
-		if rawRetryable, ok := envelope["retryable"]; ok {
-			if retryable, valid := decodeRetryHint(rawRetryable); valid {
-				if payload.Retryable == nil || (retryable != nil && !*retryable) {
-					payload.Retryable = retryable
-				}
-			} else {
-				outerValid = false
-			}
-		}
-	}
-	payload.valid = payload.parsed && outerValid &&
-		payload.Code != nil && *payload.Code != "" && payload.Message != nil &&
-		resp.StatusCode >= 400 && resp.StatusCode < 600 &&
-		validHTTPErrorCode(*payload.Code, resp.StatusCode)
-	return payload
-}
-
-func decodeRetryHint(raw json.RawMessage) (*bool, bool) {
-	if len(raw) == 0 {
-		return nil, true
-	}
-	var hint *bool
-	if json.Unmarshal(raw, &hint) != nil {
-		return nil, false
-	}
-	return hint, true
-}
-
 func validHTTPErrorCode(code string, status int) bool {
 	if code == "" {
 		return false
@@ -181,13 +118,15 @@ func validHTTPErrorCode(code string, status int) bool {
 		expected = 409
 	case "precondition_failed":
 		expected = 412
+	case "payload_too_large":
+		expected = 413
 	case "too_many_requests":
 		expected = 429
 	case "internal_server_error":
 		expected = 500
 	case "service_unavailable":
 		expected = 503
-	case "statement_timeout", "invalid_request", "payload_too_large", "timeout", "unavailable", "internal_error":
+	case "statement_timeout", "invalid_request", "timeout", "unavailable", "internal_error":
 		return false
 	default:
 		return true
@@ -207,29 +146,40 @@ func (c *Client) redactError(failure *Error) *Error {
 	return failure
 }
 
-func decodeResponseError(resp *http.Response, body []byte, kind ErrorKind) (*Error, decodedErrorEnvelope) {
-	payload := parseErrorEnvelope(resp, body)
+func decodeResponseError(resp *http.Response, body []byte, kind ErrorKind) (*Error, bool) {
+	var envelope map[string]json.RawMessage
+	var payload struct {
+		Code      string          `json:"code"`
+		Message   *string         `json:"message"`
+		RequestID string          `json:"request_id"`
+		Details   json.RawMessage `json:"details"`
+	}
+	parsed := json.Unmarshal(body, &envelope) == nil && json.Unmarshal(envelope["error"], &payload) == nil
 	var message string
-	if payload.parsed && payload.Message != nil {
+	if parsed && payload.Message != nil {
 		message = *payload.Message
 	}
 	message = cmp.Or(message, string(body), resp.Status, fmt.Sprintf("HTTP %d", resp.StatusCode))
+	failure := newResponseError(resp, kind, message, nil)
+	if !parsed {
+		return failure, false
+	}
+	failure.Code = payload.Code
+	failure.Details = payload.Details
+	var requestID string
+	rawID, hasID := envelope["request_id"]
+	validID := !hasID || json.Unmarshal(rawID, &requestID) == nil
+	failure.RequestID = cmp.Or(payload.RequestID, requestID, failure.RequestID)
+	valid := validID && payload.Message != nil && resp.StatusCode >= 400 && resp.StatusCode < 600 &&
+		validHTTPErrorCode(payload.Code, resp.StatusCode)
+	failure.Retryable = valid && failure.IsTransient()
+	return failure, valid
+}
 
-	err := newResponseError(resp, kind, message, nil)
-	if payload.parsed {
-		if payload.Code != nil {
-			err.Code = *payload.Code
-		}
-		err.RequestID = cmp.Or(payload.RequestID, err.RequestID)
-		err.Details = payload.Details
-	}
-	if payload.Retryable != nil {
-		err.ServerRetryable = payload.Retryable
-		if payload.parsed || !*payload.Retryable {
-			err.Retryable = *payload.Retryable
-		}
-	}
-	return err, payload
+func responseReadError(resp *http.Response, kind ErrorKind, message string, cause error) *Error {
+	failure := newResponseError(resp, kind, message, cause)
+	failure.Retryable = !errors.Is(cause, context.Canceled) && !errors.Is(cause, ErrResponseTooLarge)
+	return failure
 }
 
 func newResponseError(
@@ -250,9 +200,7 @@ func newResponseError(
 		HTTPStatus: resp.StatusCode,
 		RequestID:  resp.Header.Get("X-Request-ID"),
 		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
-		Retryable: resp.StatusCode == http.StatusRequestTimeout ||
-			resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
-		cause: cause,
+		cause:      cause,
 	}
 }
 
