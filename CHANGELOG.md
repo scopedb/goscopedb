@@ -4,6 +4,8 @@ All significant changes to the ScopeDB Go SDK are documented in this file.
 
 ## Unreleased
 
+## v0.13.0 (2027-01-02)
+
 ### Breaking Changes
 
 * Remove `Error.ServerRetryable`. Use `Error.Retryable` for retry decisions and `Error.RetryAfter` for the minimum delay. See [Upgrade from 0.12 to 0.13](docs/migration-0.13.md).
